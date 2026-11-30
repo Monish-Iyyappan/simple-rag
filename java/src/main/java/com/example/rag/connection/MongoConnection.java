@@ -29,6 +29,11 @@ public class MongoConnection {
             System.err.println("Error: MONGO_AUTH_FAILED");
             throw new ConnectionException("MONGO_AUTH_FAILED", 400);
         } catch (MongoTimeoutException e) {
+            String msg = (e.getMessage() != null) ? e.getMessage().toLowerCase() : "";
+            if (msg.contains("auth") || msg.contains("credential")) {
+                System.err.println("Error: MONGO_AUTH_FAILED");
+                throw new ConnectionException("MONGO_AUTH_FAILED", 400);
+            }
             System.err.println("Error: MONGO_UNREACHABLE");
             throw new ConnectionException("MONGO_UNREACHABLE", 502);
         } catch (IllegalArgumentException e) {
