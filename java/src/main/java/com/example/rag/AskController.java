@@ -24,6 +24,12 @@ public class AskController {
         return rag.ask(request.question(), request.mode(), creds.userId(), creds.mongoUri(), creds.apiKey());
     }
 
+    //handles bad question request
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<String> handleBadRequest(IllegalArgumentException e){
+        return ResponseEntity.status(400).body(e.getMessage());
+    }
+
     // Handles connection and credential errors returning fixed error codes
     @ExceptionHandler(ConnectionException.class)
     public ResponseEntity<String> handleConnectionException(ConnectionException e){
@@ -33,11 +39,8 @@ public class AskController {
     // Fallback for general unhandled exceptions
     @ExceptionHandler(Exception.class)
     public ResponseEntity<String> handleError(Exception e){
-        Throwable root = e;
-        while(root.getCause() != null){
-            root = root.getCause();
-        }
+        System.err.println("Unhandled server error: " + e.getMessage());
         return ResponseEntity.status(500)
-                .body(e.getClass().getSimpleName() + " / " + root.getClass().getSimpleName() + ": " + root.getMessage());
+                .body("Something went wrong on our side. Please try again.");
     }
 }

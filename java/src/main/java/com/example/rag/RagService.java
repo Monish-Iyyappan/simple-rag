@@ -41,6 +41,12 @@ public class RagService {
             .deleteMany(Filters.and(Filters.eq("source", docId), Filters.eq("userId", userId)));
     }
     
+    public void deleteDocument(String docId, String userId, String mongoUri){
+        try(MongoClient client = MongoConnection.createAndPing(mongoUri)){
+            deleteByDocument(client, docId, userId);
+        }
+    }
+
     // Vector search on autoembed_index filtered strictly by userId
     public List<Document> vectorSearch(MongoClient client, List<Double> queryVector, int limit, String userId) {
         List<Document> pipeline = List.of(
@@ -93,6 +99,9 @@ public class RagService {
 
     // Answers question using per-request credentials
     public AskResponse ask(String question, String mode, String userId, String mongoUri, String apiKey) throws Exception {
+
+        PromptGuard.validateQuestion(question);
+
         // 1. Embed the question using the request's API key
         List<Double> queryVector = new ArrayList<>();
         for (double v : App.embed(question, apiKey)) {
@@ -117,20 +126,19 @@ public class RagService {
         for (Document d : hits) {
             String text = d.getString("text");
             sources.add(text);
-            context.append("- ").append(text).append("\n");
+            context.append("- ").append(PromptGuard.sanitizeContext(text)).append("\n");
         }
 
         System.out.println("Search done (" + searchMode + ") for user " + userId + ", calling Gemini now");
 
         // 4. Build prompt
-        String prompt = "Answer the question using ONLY the context below, in at most 3 sentences."
-                + "If the answer is not in the context, say \"I don't know based on the documents.\"\n\n"
-                + "Context:\n" + context + "\nQuestion: " + question;
+        String userPrompt = PromptGuard.builderContent(context.toString(), question);
 
-        // 5. Send prompt to Gemini with retry logic
         String body = mapper.writeValueAsString(Map.of(
-                "contents", List.of(Map.of("parts", List.of(Map.of("text", prompt))))
+            "system_instruction", Map.of("parts", List.of(Map.of("text", PromptGuard.getSystemInstruction()))),
+            "contents", List.of(Map.of("parts", List.of(Map.of("text", userPrompt))))
         ));
+
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(URL))
                 .timeout(Duration.ofSeconds(45))
@@ -159,8 +167,10 @@ public class RagService {
             throw new RuntimeException("Gemini error " + response.statusCode() + ": " + response.body());
         }
 
-        String answer = mapper.readTree(response.body())
+        String rawAnswer = mapper.readTree(response.body())
                 .path("candidates").path(0).path("content").path("parts").path(0).path("text").asText();
+
+        String answer = PromptGuard.sanitizeAnswer(rawAnswer);
 
         return new AskResponse(answer, sources);
     }
