@@ -1,7 +1,5 @@
 package com.example.rag;
 
-import com.example.rag.connection.ConnectionException;
-import com.example.rag.connection.RequestCredentials;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -12,22 +10,30 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController 
 public class AskController {
     private final RagService rag;
+    private final AuthService auth;
 
-    public AskController(RagService rag){
+    public AskController(RagService rag, AuthService auth){
         this.rag = rag;
+        this.auth = auth;
     }
 
     // Routes request with per-request credentials
     @PostMapping("/ask")
     public RagService.AskResponse ask(@RequestBody RagService.AskRequest request, HttpServletRequest httpRequest) throws Exception{
-        RequestCredentials creds = RequestCredentials.from(httpRequest);
-        return rag.ask(request.question(), request.mode(), creds.userId(), creds.mongoUri(), creds.apiKey());
+        String userId = auth.verifyAuthHeader(httpRequest.getHeader("Authorization"));
+        RateLimiter.checkLimit(userId);
+        return rag.ask(request.question(), request.mode(), userId);
     }
 
     //handles bad question request
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<String> handleBadRequest(IllegalArgumentException e){
         return ResponseEntity.status(400).body(e.getMessage());
+    }
+
+    @ExceptionHandler(RateLimitException.class)
+    public ResponseEntity<String> handleRateLimit(RateLimitException e){
+        return ResponseEntity.status(429).body(e.getMessage());
     }
 
     // Handles connection and credential errors returning fixed error codes

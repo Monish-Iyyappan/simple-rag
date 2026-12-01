@@ -1,4 +1,4 @@
-package com.example.rag.connection;
+package com.example.rag;
 
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;

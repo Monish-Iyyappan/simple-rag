@@ -1,13 +1,14 @@
 package com.example.rag;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.example.rag.connection.ConnectionException;
-import com.example.rag.connection.MongoConnection;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.model.Filters;
 import org.bson.Document;
 import org.springframework.stereotype.Service;
 
+import com.mongodb.client.model.Updates;
+
+import java.net.ConnectException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -30,20 +31,48 @@ public class RagService {
     private final ObjectMapper mapper = new ObjectMapper();
     private final HttpClient http = HttpClient.newHttpClient();
     private final HybridSearch hybridSearch = new HybridSearch();
+    private final MongoClient mongoClient;
+    private final String apiKey;
 
-    public RagService() {
-        // Clients and credentials are built per request
+    public RagService(MongoClient mongoClient, ServerConfig config) {
+        this.mongoClient = mongoClient;
+        this.apiKey = config.getGeminiApiKey();
     }
 
-    // Deletes all chunks for a document belonging to a specific user
-    public void deleteByDocument(MongoClient client, String docId, String userId) {
-        client.getDatabase("rag_db").getCollection("chunks")
-            .deleteMany(Filters.and(Filters.eq("source", docId), Filters.eq("userId", userId)));
+    public long deleteByDocument(MongoClient client, String docId, String userId) {
+        return client.getDatabase("rag_db").getCollection("chunks")
+            .deleteMany(Filters.and(Filters.eq("source", docId), Filters.or(
+                        Filters.eq("ownerId", userId),
+                        Filters.and(Filters.exists("ownerId", false), Filters.eq("userId", userId))
+            ))).getDeletedCount();
     }
     
-    public void deleteDocument(String docId, String userId, String mongoUri){
-        try(MongoClient client = MongoConnection.createAndPing(mongoUri)){
-            deleteByDocument(client, docId, userId);
+    public void deleteDocument(String docId, String userId){
+        long deleted = deleteByDocument(mongoClient, docId, userId);
+        if(deleted == 0){
+            throw new ConnectionException("Document not found or you are not the owner.", 400);
+        }
+    }
+
+    public void allowUser(String docId, String ownerId, String targetUser) {
+        if (targetUser == null || targetUser.isBlank()) {
+            throw new IllegalArgumentException("Username to allow cannot be empty.");
+        }
+        String cleanTarget = targetUser.trim();
+
+        if (mongoClient.getDatabase("rag_db").getCollection("users")
+                .find(Filters.eq("username", cleanTarget)).first() == null) {
+            throw new IllegalArgumentException("User '" + cleanTarget + "' does not exist.");
+        }
+
+        var result = mongoClient.getDatabase("rag_db").getCollection("chunks")
+                .updateMany(
+                    Filters.and(Filters.eq("source", docId), Filters.eq("ownerId", ownerId)),
+                    Updates.addToSet("userId", cleanTarget)
+                );
+
+        if (result.getMatchedCount() == 0) {
+            throw new ConnectionException("Document not found or you are not the owner.", 404);
         }
     }
 
@@ -98,7 +127,7 @@ public class RagService {
     }
 
     // Answers question using per-request credentials
-    public AskResponse ask(String question, String mode, String userId, String mongoUri, String apiKey) throws Exception {
+    public AskResponse ask(String question, String mode, String userId) throws Exception {
 
         PromptGuard.validateQuestion(question);
 
@@ -113,12 +142,10 @@ public class RagService {
 
         // 3. Search for top chunks using per-request MongoClient (with 5-second ping)
         List<Document> hits;
-        try (MongoClient client = MongoConnection.createAndPing(mongoUri)) {
-            if ("hybrid".equals(searchMode)) {
-                hits = hybridSearch(client, queryVector, question, 3, userId);
-            } else {
-                hits = vectorSearch(client, queryVector, 3, userId);
-            }
+        if ("hybrid".equals(searchMode)) {
+            hits = hybridSearch(mongoClient, queryVector, question, 3, userId);
+        } else {
+            hits = vectorSearch(mongoClient, queryVector, 3, userId);
         }
 
         List<String> sources = new ArrayList<>();
@@ -176,26 +203,25 @@ public class RagService {
     }
 
     // Ingests text into chunks using per-request credentials
-    public int ingest(String source, String text, String userId, String mongoUri, String apiKey) throws Exception {
+    public int ingest(String source, String text, String userId) throws Exception {
         List<String> pieces = chunker.chunk(text, 300, 50);
 
         // Build and ping Mongo client per request
-        try (MongoClient client = MongoConnection.createAndPing(mongoUri)) {
-            var chunks = client.getDatabase("rag_db").getCollection("chunks");
-            deleteByDocument(client, source, userId);
+        var chunks = mongoClient.getDatabase("rag_db").getCollection("chunks");
+        deleteDocument(source, userId);
 
-            for (int i = 0; i < pieces.size(); i++) {
-                List<Double> embedding = new ArrayList<>();
-                for (double v : App.embed(pieces.get(i), apiKey)) {
-                    embedding.add(v);
-                }
-                chunks.insertOne(new Document("text", pieces.get(i))
-                        .append("embedding", embedding)
-                        .append("source", source)
-                        .append("chunkIndex", i)
-                        .append("userId", userId));
-                Thread.sleep(300);
+        for (int i = 0; i < pieces.size(); i++) {
+            List<Double> embedding = new ArrayList<>();
+            for (double v : App.embed(pieces.get(i), apiKey)) {
+                embedding.add(v);
             }
+            chunks.insertOne(new Document("text", pieces.get(i))
+                    .append("embedding", embedding)
+                    .append("source", source)
+                    .append("chunkIndex", i)
+                    .append("ownerId", userId)
+                    .append("userId", List.of(userId)));
+            Thread.sleep(300);
         }
         return pieces.size();
     }

@@ -1,4 +1,4 @@
-package com.example.rag.connection;
+package com.example.rag;
 
 public class ConnectionException extends RuntimeException{
     private final int statusCode;
