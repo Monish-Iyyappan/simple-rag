@@ -21,7 +21,6 @@ public class AuthController{
 
     @PostMapping("/register")
     public Map<String, String> register(@RequestBody AuthRequest request, HttpServletRequest httpRequest) throws Exception {
-        RateLimiter.checkLimit("auth:" + httpRequest.getRemoteAddr());
         String role = authService.register(
         request.username(),
         request.password(),
@@ -32,7 +31,6 @@ public class AuthController{
 
     @PostMapping("/login")
     public Map<String, String> login(@RequestBody AuthRequest request, HttpServletRequest httpRequest) throws Exception{
-        RateLimiter.checkLimit("auth:" + httpRequest.getRemoteAddr());
         String token = authService.login(request.username(), request.password());
         return Map.of("token", token, "username", request.username());
     }

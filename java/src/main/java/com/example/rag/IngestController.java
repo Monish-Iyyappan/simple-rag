@@ -20,20 +20,17 @@ import org.springframework.web.bind.annotation.PathVariable;
 public class IngestController {
 
     private final RagService rag;
-    private final AuthService auth;
 
     public record AllowRequest(String username) {}
 
-    public IngestController(RagService rag, AuthService auth) {
+    public IngestController(RagService rag) {
         this.rag = rag;
-        this.auth = auth;
     }
 
     // Ingests file using per-request credentials
     @PostMapping("/ingest")
     public Map<String, Object> ingest(@RequestParam("file") MultipartFile file, HttpServletRequest request) throws Exception {
-        String userId = auth.verifyAuthHeader(request.getHeader("Authorization"));
-        RateLimiter.checkLimit(userId);
+        String userId = (String) request.getAttribute("userId");
         if(file.isEmpty()){
             throw new IllegalArgumentException("File cannot be empty.");
         }
@@ -51,14 +48,14 @@ public class IngestController {
 
     @DeleteMapping("/documents/{docId}")
     public Map<String, Object> deleteDocument(@PathVariable String docId, HttpServletRequest request) throws Exception{
-        String userId = auth.verifyAuthHeader(request.getHeader("Authorization"));
+        String userId = (String) request.getAttribute("userId");
         rag.deleteDocument(docId, userId);
         return Map.of("deleted", docId, "userId", userId);
     }
 
     @PostMapping("/documents/{docId}/allow")
     public Map<String, Object> allowUser(@PathVariable String docId, @RequestBody AllowRequest body, HttpServletRequest request) throws Exception {
-        String ownerId = auth.verifyAuthHeader(request.getHeader("Authorization"));
+        String ownerId = (String) request.getAttribute("userId");
         rag.allowUser(docId, ownerId, body.username());
         return Map.of("document", docId, "allowedUser", body.username(), "owner", ownerId);
     }

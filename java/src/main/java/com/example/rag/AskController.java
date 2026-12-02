@@ -10,18 +10,15 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController 
 public class AskController {
     private final RagService rag;
-    private final AuthService auth;
 
-    public AskController(RagService rag, AuthService auth){
+    public AskController(RagService rag){
         this.rag = rag;
-        this.auth = auth;
     }
 
     // Routes request with per-request credentials
     @PostMapping("/ask")
     public RagService.AskResponse ask(@RequestBody RagService.AskRequest request, HttpServletRequest httpRequest) throws Exception{
-        String userId = auth.verifyAuthHeader(httpRequest.getHeader("Authorization"));
-        RateLimiter.checkLimit(userId);
+        String userId = (String) httpRequest.getAttribute("userId");
         return rag.ask(request.question(), request.mode(), userId);
     }
 

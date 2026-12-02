@@ -50,7 +50,7 @@ public class RagService {
     public void deleteDocument(String docId, String userId){
         long deleted = deleteByDocument(mongoClient, docId, userId);
         if(deleted == 0){
-            throw new ConnectionException("Document not found or you are not the owner.", 400);
+            throw new ConnectionException("Document not found or you are not the owner.", 404);
         }
     }
 

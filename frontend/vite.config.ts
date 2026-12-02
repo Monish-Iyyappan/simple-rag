@@ -6,6 +6,16 @@ export default defineConfig({
   plugins: [react()],
   server: {
     proxy :{
+      '/api/java' : {
+        target: 'http://localhost:8080',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/java/, ''),
+      },
+      '/api/python': {
+        target: 'http://127.0.0.1:8000',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api\/python/, ''),
+      },
       '/api': {
         target: "http://localhost:8080",
         changeOrigin: true,

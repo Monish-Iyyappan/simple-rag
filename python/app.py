@@ -24,6 +24,31 @@ rate_limiter = RateLimiter()
 
 app = FastAPI()
 
+@app.middleware("http")
+async def auth_amd_rate_limit_middleware(request: Request, call_next):
+    if request.method == "OPTIONS":
+        return await call_next(request)
+
+    path = request.url.path
+    client_ip = request.client.host if request.client else "unknown"
+
+    try:
+        if path == "/health":
+            rate_limiter.check_limit(f"auth:{client_ip}")
+            return await call_next(request)
+
+        if path in ("/login", "/register"):
+            rate_limiter.check_limit(f"auth:{client_ip}")
+            return await call_next(request)
+
+        user_id = auth_service.verify_auth_header(request.headers.get("authorization"))
+        rate_limiter.check_limit(user_id)
+        request.state.user_id = user_id
+        return await call_next(request)
+
+    except AppError as exc:
+        return PlainTextResponse(exc.message, status_code=exc.status_code)
+
 # Allow React/Vite frontend origins
 app.add_middleware(
     CORSMiddleware,
@@ -73,7 +98,6 @@ def health():
 @app.post("/register")
 def register(body: AuthRequest, request: Request):
     client_ip = request.client.host if request.client else "unknown"
-    rate_limiter.check_limit(f"auth:{client_ip}")
     role = auth_service.register(
         body.username,
         body.password,
@@ -86,15 +110,13 @@ def register(body: AuthRequest, request: Request):
 @app.post("/login")
 def login(body: AuthRequest, request: Request):
     client_ip = request.client.host if request.client else "unknown"
-    rate_limiter.check_limit(f"auth:{client_ip}")
     token = auth_service.login(body.username, body.password)
     return {"token": token, "username": body.username}
 
 
 @app.post("/ingest")
 async def ingest(request: Request, file: UploadFile = File(...)):
-    user_id = auth_service.verify_auth_header(request.headers.get("authorization"))
-    rate_limiter.check_limit(user_id)
+    user_id = request.state.user_id
 
     filename = os.path.basename(file.filename or "")
     if not filename or not filename.lower().endswith((".txt", ".md")):
@@ -118,8 +140,7 @@ async def ingest(request: Request, file: UploadFile = File(...)):
 
 @app.post("/ask")
 def ask(body: AskRequest, request: Request):
-    user_id = auth_service.verify_auth_header(request.headers.get("authorization"))
-    rate_limiter.check_limit(user_id)
+    user_id = request.state.user_id
     ans, sources = rag.answer(
         db,
         body.question,
@@ -132,13 +153,13 @@ def ask(body: AskRequest, request: Request):
 
 @app.delete("/documents/{doc_id}")
 def delete_document(doc_id: str, request: Request):
-    user_id = auth_service.verify_auth_header(request.headers.get("authorization"))
+    user_id = request.state.user_id
     rag.delete_document(db, doc_id, user_id)
     return {"deleted": doc_id, "userId": user_id}
 
 
 @app.post("/documents/{doc_id}/allow")
 def allow_user(doc_id: str, body: AllowRequest, request: Request):
-    owner_id = auth_service.verify_auth_header(request.headers.get("authorization"))
+    owner_id = request.state.user_id
     rag.allow_user(db, doc_id, owner_id, body.username)
     return {"document": doc_id, "allowedUser": body.username, "owner": owner_id}
