@@ -8,7 +8,6 @@ import org.springframework.stereotype.Service;
 
 import com.mongodb.client.model.Updates;
 
-import java.net.ConnectException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -34,6 +33,9 @@ public class RagService {
     private final MongoClient mongoClient;
     private final String apiKey;
 
+    private final LruCache<String, List<Double>> embeddingCache = new LruCache<>(500,0);
+    private final LruCache<String, List<String>> retrievalCache = new LruCache<>(200, 5 * 60_000L);
+
     public RagService(MongoClient mongoClient, ServerConfig config) {
         this.mongoClient = mongoClient;
         this.apiKey = config.getGeminiApiKey();
@@ -52,6 +54,7 @@ public class RagService {
         if(deleted == 0){
             throw new ConnectionException("Document not found or you are not the owner.", 404);
         }
+        retrievalCache.clear();
     }
 
     public void allowUser(String docId, String ownerId, String targetUser) {
@@ -74,6 +77,8 @@ public class RagService {
         if (result.getMatchedCount() == 0) {
             throw new ConnectionException("Document not found or you are not the owner.", 404);
         }
+
+        retrievalCache.clear();
     }
 
     // Vector search on autoembed_index filtered strictly by userId
@@ -126,39 +131,55 @@ public class RagService {
         return hybridSearch.merge(vHits, kHits, k);
     }
 
+    private List<Double> getEmbedding(String text) throws Exception {
+        String key = text.trim();
+        List<Double> cached = embeddingCache.get(key);
+        if(cached != null) return cached;
+        List<Double> vector = new ArrayList<>();
+        for(double v: App.embed(text, apiKey)){
+            vector.add(v);
+        }
+        List<Double> immutable = List.copyOf(vector);
+        embeddingCache.put(key, immutable);
+        return immutable;
+    }
+
     // Answers question using per-request credentials
     public AskResponse ask(String question, String mode, String userId) throws Exception {
-
         PromptGuard.validateQuestion(question);
 
-        // 1. Embed the question using the request's API key
-        List<Double> queryVector = new ArrayList<>();
-        for (double v : App.embed(question, apiKey)) {
-            queryVector.add(v);
-        }
-
-        // 2. Default to vector search if mode is null or blank
         String searchMode = (mode != null && !mode.isBlank()) ? mode.toLowerCase() : "vector";
 
-        // 3. Search for top chunks using per-request MongoClient (with 5-second ping)
-        List<Document> hits;
-        if ("hybrid".equals(searchMode)) {
-            hits = hybridSearch(mongoClient, queryVector, question, 3, userId);
+        String cacheKey = userId + "|" + searchMode + "|" + question.trim().toLowerCase();
+        List<String> sources = retrievalCache.get(cacheKey);
+
+        if (sources == null) {
+            List<Double> queryVector = getEmbedding(question);
+            List<Document> hits = "hybrid".equals(searchMode)
+                    ? hybridSearch(mongoClient, queryVector, question, 3, userId)
+                    : vectorSearch(mongoClient, queryVector, 3, userId);
+
+            List<String> found = new ArrayList<>();
+            for (Document d : hits) {
+                found.add(d.getString("text"));
+            }
+            sources = List.copyOf(found);
+
+            if (!sources.isEmpty()) {
+                retrievalCache.put(cacheKey, sources);
+            }
+            System.out.println("Cache MISS (" + searchMode + ") for user " + userId + ", calling Gemini now");
         } else {
-            hits = vectorSearch(mongoClient, queryVector, 3, userId);
+            System.out.println("Cache HIT (" + searchMode + ") for user " + userId + ", skipped embed + DB");
         }
 
-        List<String> sources = new ArrayList<>();
         StringBuilder context = new StringBuilder();
-        for (Document d : hits) {
-            String text = d.getString("text");
-            sources.add(text);
+        for (String text : sources) {
             context.append("- ").append(PromptGuard.sanitizeContext(text)).append("\n");
         }
 
         System.out.println("Search done (" + searchMode + ") for user " + userId + ", calling Gemini now");
 
-        // 4. Build prompt
         String userPrompt = PromptGuard.builderContent(context.toString(), question);
 
         String body = mapper.writeValueAsString(Map.of(
@@ -208,13 +229,10 @@ public class RagService {
 
         // Build and ping Mongo client per request
         var chunks = mongoClient.getDatabase("rag_db").getCollection("chunks");
-        deleteDocument(source, userId);
+        deleteByDocument(mongoClient, source, userId);
 
         for (int i = 0; i < pieces.size(); i++) {
-            List<Double> embedding = new ArrayList<>();
-            for (double v : App.embed(pieces.get(i), apiKey)) {
-                embedding.add(v);
-            }
+            List<Double> embedding = getEmbedding(pieces.get(i));
             chunks.insertOne(new Document("text", pieces.get(i))
                     .append("embedding", embedding)
                     .append("source", source)
@@ -223,6 +241,7 @@ public class RagService {
                     .append("userId", List.of(userId)));
             Thread.sleep(300);
         }
+        retrievalCache.clear();
         return pieces.size();
     }
 }
