@@ -1,6 +1,15 @@
-import os, re, sys, time, requests
-from pymongo import MongoClient
-from pymongo.errors import OperationFailure, ServerSelectionTimeoutError, ConfigurationError
+import re
+import time
+import requests
+
+from auth import AppError
+from security import (
+    build_user_content,
+    get_system_instruction,
+    sanitize_answer,
+    sanitize_context,
+    validate_question,
+)
 
 BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
 EMBED_MODEL = "gemini-embedding-001"
@@ -8,61 +17,23 @@ ANSWER_MODEL = "gemini-3.5-flash-lite"
 DIMENSIONS = 768
 INDEX_NAME = "autoembed_index"
 
-# Validates scheme and blocks localhost / private IP ranges (SSRF protection)
-def validate_mongo_uri(uri):
-    lower = uri.lower()
-    if not (lower.startswith("mongodb://") or lower.startswith("mongodb+srv://")):
-        print("Error: INVALID_URI", file=sys.stderr)
-        sys.exit("INVALID_URI")
 
-    # Reject localhost and loopback
-    if any(h in lower for h in ("localhost", "127.0.0.1", "::1", "0.0.0.0")):
-        print("Error: INVALID_URI", file=sys.stderr)
-        sys.exit("INVALID_URI")
-
-    # Reject private IP ranges
-    if re.search(r"\b(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2[0-9]|3[0-1])\.\d{1,3}\.\d{1,3})\b", lower):
-        print("Error: INVALID_URI", file=sys.stderr)
-        sys.exit("INVALID_URI")
-
-# Builds client with 5s timeout and pings 'admin' database
-def get_mongo_collection(uri):
-    validate_mongo_uri(uri)
-    try:
-        client = MongoClient(uri, serverSelectionTimeoutMS=5000)
-        # Immediate ping to test connection and credentials
-        client.admin.command("ping")
-        return client["rag_db"]["chunks"]
-    except OperationFailure:
-        print("Error: MONGO_AUTH_FAILED", file=sys.stderr)
-        sys.exit("MONGO_AUTH_FAILED")
-    except ServerSelectionTimeoutError as e:
-        msg = str(e).lower()
-        if "auth" in msg or "credential" in msg:
-            print("Error: MONGO_AUTH_FAILED", file=sys.stderr)
-            sys.exit("MONGO_AUTH_FAILED")
-        print("Error: MONGO_UNREACHABLE", file=sys.stderr)
-        sys.exit("MONGO_UNREACHABLE")
-    except ConfigurationError:
-        print("Error: INVALID_URI", file=sys.stderr)
-        sys.exit("INVALID_URI")
-
-def chunk(text, size=300):
-    # Split text into chunks with overlap
+def chunk(text: str, size: int = 300) -> list[str]:
     text = re.sub(r"\s+", " ", text).strip()
     sentences = re.split(r"(?<=[.!?]) ", text)
     result, current, last = [], "", ""
     for s in sentences:
         if current and len(current) + len(s) + 1 > size:
             result.append(current)
-            current = last  # overlap: last sentence of the previous chunk
+            current = last
         current = (current + " " + s) if current else s
         last = s
     if current:
         result.append(current)
     return result
 
-def embed(text, key):
+
+def embed(text: str, key: str) -> list[float]:
     r = requests.post(
         BASE + EMBED_MODEL + ":embedContent",
         headers={"x-goog-api-key": key},
@@ -73,29 +44,66 @@ def embed(text, key):
         timeout=30,
     )
     if r.status_code in (400, 401, 403):
-        print("Error: API_KEY_REJECTED", file=sys.stderr)
-        sys.exit("API_KEY_REJECTED")
-    r.raise_for_status()
+        raise AppError("API_KEY_REJECTED", 400)
+    if r.status_code != 200:
+        raise RuntimeError(f"Gemini embed error {r.status_code}")
     return r.json()["embedding"]["values"]
 
-def ingest(path, user_id, chunks, key):
-    source = os.path.basename(path)
-    with open(path, encoding="utf-8") as f:
-        pieces = chunk(f.read())
-    chunks.delete_many({"source": source, "userId": user_id})
+
+def delete_by_document(chunks, doc_id: str, user_id: str) -> int:
+    """Deletes chunks for a document owned by user_id."""
+    result = chunks.delete_many({
+        "source": doc_id,
+        "$or": [
+            {"ownerId": user_id},
+            {"ownerId": {"$exists": False}, "userId": user_id},
+        ],
+    })
+    return result.deleted_count
+
+
+def delete_document(db, doc_id: str, user_id: str):
+    deleted = delete_by_document(db["chunks"], doc_id, user_id)
+    if deleted == 0:
+        raise AppError("Document not found or you are not the owner.", 404)
+
+
+def allow_user(db, doc_id: str, owner_id: str, target_user: str):
+    """Adds another registered user to a document's userId access list (owner only)."""
+    if not target_user or not target_user.strip():
+        raise AppError("Username to allow cannot be empty.", 400)
+    clean_target = target_user.strip()
+
+    if db["users"].find_one({"username": clean_target}) is None:
+        raise AppError(f"User '{clean_target}' does not exist.", 400)
+
+    result = db["chunks"].update_many(
+        {"source": doc_id, "ownerId": owner_id},
+        {"$addToSet": {"userId": clean_target}},
+    )
+    if result.matched_count == 0:
+        raise AppError("Document not found or you are not the owner.", 404)
+
+
+def ingest_text(db, source: str, text: str, user_id: str, key: str) -> int:
+    chunks = db["chunks"]
+    pieces = chunk(text)
+    delete_by_document(chunks, source, user_id)
+
     for i, piece in enumerate(pieces):
         chunks.insert_one({
             "text": piece,
             "embedding": embed(piece, key),
             "source": source,
             "chunkIndex": i,
-            "userId": user_id,
+            "ownerId": user_id,
+            "userId": [user_id],
         })
         time.sleep(0.3)
-        print(f"stored chunk {i + 1}/{len(pieces)}", flush=True)
     return len(pieces)
 
-def search(question, chunks, key, k=3, user_id=None):
+
+def vector_search(chunks, question: str, key: str, k: int = 3, user_id: str | None = None):
     pipeline = [
         {"$vectorSearch": {
             "index": INDEX_NAME,
@@ -112,23 +120,25 @@ def search(question, chunks, key, k=3, user_id=None):
     ]
     return list(chunks.aggregate(pipeline))
 
-def keyword_search(question, chunks, k=10, user_id=None):
+
+def keyword_search(chunks, question: str, k: int = 10, user_id: str | None = None):
     pipeline = [
         {"$search": {
             "index": "text_index",
             "compound": {
                 "must": [{"text": {"query": question, "path": "text"}}],
                 "filter": [{"equals": {"path": "userId", "value": user_id}}],
-            }
+            },
         }},
         {"$limit": k},
         {"$project": {"text": 1, "source": 1, "chunkIndex": 1}},
     ]
     return list(chunks.aggregate(pipeline))
 
-def hybrid_search(question, chunks, key, k=3, user_id=None):
-    vector_hits = search(question, chunks, key, 10, user_id)
-    keyword_hits = keyword_search(question, chunks, 10, user_id)
+
+def hybrid_search(chunks, question: str, key: str, k: int = 3, user_id: str | None = None):
+    vector_hits = vector_search(chunks, question, key, 10, user_id)
+    keyword_hits = keyword_search(chunks, question, 10, user_id)
     scores, docs = {}, {}
     for results in (vector_hits, keyword_hits):
         for rank, d in enumerate(results, start=1):
@@ -137,57 +147,43 @@ def hybrid_search(question, chunks, key, k=3, user_id=None):
     best = sorted(scores, key=scores.get, reverse=True)[:k]
     return [dict(docs[i], score=scores[i]) for i in best]
 
-def answer(question, chunks, key, mode="hybrid", user_id=None):
-    hits = hybrid_search(question, chunks, key, 3, user_id) if mode == "hybrid" else search(question, chunks, key, 3, user_id)
-    context = "\n".join("- " + h["text"] for h in hits)
-    prompt = (
-        "Answer the question ONLY the context below, in at most 3 sentences. "
-        "If the answer is not in the context, say \"I don't know based on the documents.\"\n\n"
-        f"Context:\n{context}\n\nQuestion: {question}"
+
+def answer(db, question: str, key: str, mode: str = "vector", user_id: str | None = None):
+    validate_question(question)
+    chunks = db["chunks"]
+    search_mode = mode.lower() if mode and mode.strip() else "vector"
+
+    hits = (
+        hybrid_search(chunks, question, key, 3, user_id)
+        if search_mode == "hybrid"
+        else vector_search(chunks, question, key, 3, user_id)
     )
+
+    sources = [h["text"] for h in hits]
+    context = "".join(f"- {sanitize_context(t)}\n" for t in sources)
+    user_prompt = build_user_content(context, question)
+
+    payload = {
+        "system_instruction": {"parts": [{"text": get_system_instruction()}]},
+        "contents": [{"parts": [{"text": user_prompt}]}],
+    }
+
     for attempt in range(4):
         r = requests.post(
             BASE + ANSWER_MODEL + ":generateContent",
             headers={"x-goog-api-key": key},
-            json={"contents": [{"parts": [{"text": prompt}]}]},
+            json=payload,
             timeout=60,
         )
         if r.status_code in (400, 401, 403):
-            print("Error: API_KEY_REJECTED", file=sys.stderr)
-            sys.exit("API_KEY_REJECTED")
+            raise AppError("API_KEY_REJECTED", 400)
         if r.status_code in (429, 503) and attempt < 3:
-            print(f"Gemini busy ({r.status_code}), retry {attempt + 1}")
             time.sleep((attempt + 1) * 5)
             continue
         break
-    r.raise_for_status()
-    text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-    return text, hits
 
-if __name__ == "__main__":
-    URI = os.environ.get("MONGODB_URI")
-    KEY = os.environ.get("GEMINI_API_KEY")
+    if r.status_code != 200:
+        raise RuntimeError(f"Gemini error {r.status_code}")
 
-    if not URI or not KEY:
-        sys.exit("MISSING_CREDENTIALS: Set MONGODB_URI and GEMINI_API_KEY")
-
-    chunks = get_mongo_collection(URI)
-    
-    if len(sys.argv) >= 4 and sys.argv[1] == "ingest":
-        file_path = sys.argv[2]
-        user = sys.argv[3]
-        print(f"Stored {ingest(file_path, user, chunks, KEY)} chunks for user '{user}'")
-    elif len(sys.argv) >= 4 and sys.argv[1] == "ask":
-        user = sys.argv[2]
-        args = sys.argv[3:]
-        mode = "vector" if "--vector" in args else "hybrid"
-        words = [w for w in args if w != "--vector"]
-        question = " ".join(words)
-        text, hits = answer(question, chunks, KEY, mode, user)
-        print(f"\nUser: {user} | Mode: {mode}")
-        print("\nAnswer: ", text)
-        print("\nSources:")
-        for h in hits:
-            print(f" - ({h.get('score', 0):.3f}) {h['text']}")
-    else:
-        print('Usage:\n  python rag.py ingest <file.txt> <user_id>\n  python rag.py ask <user_id> "your question" [--vector]')
+    raw_text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+    return sanitize_answer(raw_text), sources

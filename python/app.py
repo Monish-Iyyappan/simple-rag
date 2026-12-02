@@ -1,0 +1,144 @@
+import os
+import sys
+
+from fastapi import FastAPI, File, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel
+
+import rag
+from auth import AppError, AuthService, RateLimiter, connect_db, require_env
+
+MAX_FILE_SIZE = 2 * 1024 * 1024  # 2MB
+
+# Load company credentials from server environment variables
+MONGO_URI = require_env("MONGODB_URI")
+GEMINI_API_KEY = require_env("GEMINI_API_KEY")
+AUTH_SECRET = require_env("AUTH_SECRET")
+INVITE_CODE = require_env("INVITE_CODE")
+
+db = connect_db(MONGO_URI)
+auth_service = AuthService(db, AUTH_SECRET, INVITE_CODE)
+rate_limiter = RateLimiter()
+
+app = FastAPI()
+
+# Allow React/Vite frontend origins
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://localhost:3000"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+
+class AuthRequest(BaseModel):
+    username: str
+    password: str
+    inviteCode: str | None = None
+
+
+class AskRequest(BaseModel):
+    question: str
+    mode: str | None = "vector"
+
+
+class AllowRequest(BaseModel):
+    username: str
+
+
+@app.exception_handler(AppError)
+async def handle_app_error(_request: Request, exc: AppError):
+    return PlainTextResponse(exc.message, status_code=exc.status_code)
+
+
+@app.exception_handler(RequestValidationError)
+async def handle_validation_error(_request: Request, _exc: RequestValidationError):
+    return PlainTextResponse("Invalid request format. Please check your inputs.", status_code=400)
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected_error(_request: Request, exc: Exception):
+    print(f"Unhandled server error: {exc}", file=sys.stderr)
+    return PlainTextResponse("Something went wrong on our side. Please try again.", status_code=500)
+
+
+@app.get("/health")
+def health():
+    return "RAG API is running"
+
+
+@app.post("/register")
+def register(body: AuthRequest, request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    rate_limiter.check_limit(f"auth:{client_ip}")
+    role = auth_service.register(
+        body.username,
+        body.password,
+        body.inviteCode,
+        request.headers.get("authorization"),
+    )
+    return {"message": f"Created {role} account for {body.username}"}
+
+
+@app.post("/login")
+def login(body: AuthRequest, request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    rate_limiter.check_limit(f"auth:{client_ip}")
+    token = auth_service.login(body.username, body.password)
+    return {"token": token, "username": body.username}
+
+
+@app.post("/ingest")
+async def ingest(request: Request, file: UploadFile = File(...)):
+    user_id = auth_service.verify_auth_header(request.headers.get("authorization"))
+    rate_limiter.check_limit(user_id)
+
+    filename = os.path.basename(file.filename or "")
+    if not filename or not filename.lower().endswith((".txt", ".md")):
+        raise AppError("Only .txt and .md files are allowed.", 400)
+
+    # Read up to 2MB + 1 byte so oversized uploads cannot fill memory
+    raw_bytes = await file.read(MAX_FILE_SIZE + 1)
+    if len(raw_bytes) == 0:
+        raise AppError("File cannot be empty.", 400)
+    if len(raw_bytes) > MAX_FILE_SIZE:
+        raise AppError("File exceeds 2MB limit.", 400)
+
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise AppError("File must be valid UTF-8 text.", 400)
+
+    count = rag.ingest_text(db, filename, text, user_id, GEMINI_API_KEY)
+    return {"source": filename, "chunksStored": count, "userId": user_id}
+
+
+@app.post("/ask")
+def ask(body: AskRequest, request: Request):
+    user_id = auth_service.verify_auth_header(request.headers.get("authorization"))
+    rate_limiter.check_limit(user_id)
+    ans, sources = rag.answer(
+        db,
+        body.question,
+        GEMINI_API_KEY,
+        body.mode or "vector",
+        user_id,
+    )
+    return {"answer": ans, "sources": sources}
+
+
+@app.delete("/documents/{doc_id}")
+def delete_document(doc_id: str, request: Request):
+    user_id = auth_service.verify_auth_header(request.headers.get("authorization"))
+    rag.delete_document(db, doc_id, user_id)
+    return {"deleted": doc_id, "userId": user_id}
+
+
+@app.post("/documents/{doc_id}/allow")
+def allow_user(doc_id: str, body: AllowRequest, request: Request):
+    owner_id = auth_service.verify_auth_header(request.headers.get("authorization"))
+    rag.allow_user(db, doc_id, owner_id, body.username)
+    return {"document": doc_id, "allowedUser": body.username, "owner": owner_id}
