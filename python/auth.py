@@ -60,28 +60,61 @@ class RateLimiter:
 class AuthService:
 
     TOKEN_VALID_SECONDS = 24*60*60
+    INVITE_VALID_SECONDS = 24*60*60
     PBKDF2_ITERATIONS = 65_536
 
     def __init__(self, db, auth_secret: str, invite_code: str):
         if len(auth_secret) < 16:
             raise RuntimeError("AUTH_SECRET must be at least 16 characters long.")
         self.users = db["users"]
+        self.invites = db["invites"]
         self.auth_secret = auth_secret.encode("utf-8")
         self.invite_code = invite_code
 
+    def _require_admin(self, username: str):
+        caller = self.users.find_one({"username": username})
+        if not caller or caller.get("role") != "admin":
+            raise AppError("You don't have permission to do this.", 403)
+
+    def create_invite(self, caller_username: str) -> str:
+        """Generates a 24-hour one-time invite code (admin only)."""
+        self._require_admin(caller_username)
+        code = base64.urlsafe_b64encode(secrets.token_bytes(9)).rstrip(b"=").decode("utf-8")
+        expires_ms = int((time.time() + self.INVITE_VALID_SECONDS) * 1000)
+        self.invites.insert_one({
+            "code": code,
+            "createdBy": caller_username,
+            "used": False,
+            "expiresAt": expires_ms,
+        })
+        return code
+
     def register(self, username: str, password: str, supplied_invite_code: str | None, auth_header: str | None) -> str:
         has_admin = self.users.count_documents({"role": "admin"}) > 0
+        clean_invite = supplied_invite_code.strip() if supplied_invite_code else ""
+        using_one_time_invite = False
+
         if not has_admin:
-            if not supplied_invite_code or not hmac.compare_digest(
-                self.invite_code.encode("utf-8"), supplied_invite_code.strip().encode("utf-8")
+            if not clean_invite or not hmac.compare_digest(
+                self.invite_code.encode("utf-8"), clean_invite.encode("utf-8")
             ):
                 raise AppError("You don't have permission to do this.", 403)
             new_role = "admin"
         else:
-            caller_name = self.verify_auth_header(auth_header)
-            caller = self.users.find_one({"username": caller_name})
-            if not caller or caller.get("role") != "admin":
-                raise AppError("You don't have permission to do this.", 403)
+            if auth_header and auth_header.startswith("Bearer "):
+                self._require_admin(self.verify_auth_header(auth_header))
+            elif clean_invite:
+                now_ms = int(time.time() * 1000)
+                invite = self.invites.find_one({
+                    "code": clean_invite,
+                    "used": False,
+                    "expiresAt": {"$gt": now_ms},
+                })
+                if invite is None:
+                    raise AppError("Invalid or expired invite code.", 403)
+                using_one_time_invite = True
+            else:
+                raise AppError("Invite code is required to sign up.", 403)
             new_role = "user"
 
         if not username or not re.match(r"^[a-zA-Z0-9_-]{2,30}$", username):
@@ -91,6 +124,18 @@ class AuthService:
         if self.users.find_one({"username": username}) is not None:
             raise AppError("Username is already taken.", 400)
 
+        if using_one_time_invite:
+            consumed = self.invites.find_one_and_update(
+                {
+                    "code": clean_invite,
+                    "used": False,
+                    "expiresAt": {"$gt": int(time.time() * 1000)},
+                },
+                {"$set": {"used": True}},
+            )
+            if consumed is None:
+                raise AppError("Invalid or expired invite code.", 403)
+
         self.users.insert_one({
             "username": username,
             "passwordHash": self._hash_password(password),
@@ -99,14 +144,15 @@ class AuthService:
         })
         return new_role
 
-    def login(self, username: str, password: str) -> str:
+    def login(self, username: str, password: str) -> tuple[str, str]:
         if not username or not password:
             raise AppError("Invalid username or password.", 401)
 
         user = self.users.find_one({"username": username.strip()})
         if not user or not self._verify_password(password, user.get("passwordHash", "")):
             raise AppError("Invalid username or password.", 401)
-        return self._create_token(user["username"])
+        role = user.get("role") or "user"
+        return self._create_token(user["username"]), role
 
     def verify_auth_header(self, auth_header: str | None) -> str:
         if not auth_header or not auth_header.startswith("Bearer "):

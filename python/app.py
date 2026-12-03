@@ -1,6 +1,9 @@
 import os
 import sys
 
+import io
+from pypdf import PdfReader
+
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,7 +13,8 @@ from pydantic import BaseModel
 import rag
 from auth import AppError, AuthService, RateLimiter, connect_db, require_env
 
-MAX_FILE_SIZE = 2 * 1024 * 1024  # 2MB
+MAX_FILE_SIZE = 5 * 1024 * 1024  # 5MB
+MAX_TEXT_LENGTH = 100_000
 
 # Load company credentials from server environment variables
 MONGO_URI = require_env("MONGODB_URI")
@@ -110,8 +114,14 @@ def register(body: AuthRequest, request: Request):
 @app.post("/login")
 def login(body: AuthRequest, request: Request):
     client_ip = request.client.host if request.client else "unknown"
-    token = auth_service.login(body.username, body.password)
-    return {"token": token, "username": body.username}
+    token, role = auth_service.login(body.username, body.password)
+    return {"token": token, "username": body.username, "role": role}
+
+
+@app.post("/invites")
+def create_invite(request: Request):
+    code = auth_service.create_invite(request.state.user_id)
+    return {"inviteCode": code}
 
 
 @app.post("/ingest")
@@ -119,24 +129,38 @@ async def ingest(request: Request, file: UploadFile = File(...)):
     user_id = request.state.user_id
 
     filename = os.path.basename(file.filename or "")
-    if not filename or not filename.lower().endswith((".txt", ".md")):
-        raise AppError("Only .txt and .md files are allowed.", 400)
+    lower = filename.lower()
+    if not filename or not lower.endswith((".txt", ".md", ".pdf")):
+        raise AppError("Only .txt, .md, and .pdf files are allowed.", 400)
 
     # Read up to 2MB + 1 byte so oversized uploads cannot fill memory
     raw_bytes = await file.read(MAX_FILE_SIZE + 1)
     if len(raw_bytes) == 0:
         raise AppError("File cannot be empty.", 400)
     if len(raw_bytes) > MAX_FILE_SIZE:
-        raise AppError("File exceeds 2MB limit.", 400)
+        raise AppError("File exceeds 5MB limit.", 400)
 
-    try:
-        text = raw_bytes.decode("utf-8")
-    except UnicodeDecodeError:
-        raise AppError("File must be valid UTF-8 text.", 400)
+    if lower.endswith(".pdf"):
+        if not raw_bytes.startswith(b"%PDF-"):
+            raise AppError("Invalid PDF file.", 400)
+        try:
+            reader = PdfReader(io.BytesIO(raw_bytes))
+            text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        except Exception:
+            raise AppError("Could not read PDF file.", 400)
+    else:
+        try:
+            text = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            raise AppError("File must be valid UTF-8 text.", 400)
+
+    if not text.strip():
+        raise AppError("No readable text found in this file.", 400)
+    if len(text) > MAX_TEXT_LENGTH:
+        raise AppError("Document text is too large (max 100,000 characters).", 400)
 
     count = rag.ingest_text(db, filename, text, user_id, GEMINI_API_KEY)
     return {"source": filename, "chunksStored": count, "userId": user_id}
-
 
 @app.post("/ask")
 def ask(body: AskRequest, request: Request):
@@ -150,6 +174,9 @@ def ask(body: AskRequest, request: Request):
     )
     return {"answer": ans, "sources": sources}
 
+@app.get("/documents")
+def list_documents(request: Request):
+    return rag.list_documents(db, request.state.user_id)
 
 @app.delete("/documents/{doc_id}")
 def delete_document(doc_id: str, request: Request):

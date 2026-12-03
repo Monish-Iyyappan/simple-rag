@@ -3,6 +3,7 @@ package com.example.rag;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.Updates;
 import org.bson.Document;
 import org.springframework.stereotype.Service;
 
@@ -19,6 +20,7 @@ import java.util.Base64;
 public class AuthService {
 
     private static final long TOKEN_VALID_MS = 24 * 60 * 60 * 1000L; // 24 hours
+    private static final long INVITE_VALID_MS = 24 * 60 * 60 * 1000L; // 24 hours
     private static final int PBKDF2_ITERATIONS = 65_536;
     private static final int KEY_LENGTH_BITS = 256;
 
@@ -38,53 +40,108 @@ public class AuthService {
         return mongoClient.getDatabase("rag_db").getCollection("users");
     }
 
-    // Creates a new user account in MongoDB
-     // First-time setup creates 1 admin using INVITE_CODE; after that, only an admin can register users
- public String register(String username, String password, String suppliedInviteCode, String authHeader) throws Exception {
-     boolean hasAdmin = users().countDocuments(Filters.eq("role", "admin")) > 0;
-     String newRole;
+    private MongoCollection<Document> invites() {
+        return mongoClient.getDatabase("rag_db").getCollection("invites");
+    }
 
-     if (!hasAdmin) {
-         // Setup mode (runs only once until an admin exists)
-         if (suppliedInviteCode == null || !MessageDigest.isEqual(
-                 inviteCode.getBytes(StandardCharsets.UTF_8),
-                 suppliedInviteCode.trim().getBytes(StandardCharsets.UTF_8))) {
-             throw new ConnectionException("You don't have permission to do this.", 403);
-         }
-         newRole = "admin";
-     } else {
-         // Normal mode: only a logged-in admin can create new employee accounts
-         String callerUsername = verifyAuthHeader(authHeader);
-         Document caller = users().find(Filters.eq("username", callerUsername)).first();
-         if (caller == null || !"admin".equals(caller.getString("role"))) {
-             throw new ConnectionException("You don't have permission to do this.", 403);
-         }
-         newRole = "user";
-     }
+    private void requireAdmin(String username) {
+        Document caller = users().find(Filters.eq("username", username)).first();
+        if (caller == null || !"admin".equals(caller.getString("role"))) {
+            throw new ConnectionException("You don't have permission to do this.", 403);
+        }
+    }
 
-     if (username == null || !username.matches("^[a-zA-Z0-9_-]{2,30}$")) {
-         throw new IllegalArgumentException("Username must be 2-30 characters (letters, numbers, _ or -).");
-     }
-     if (password == null || password.length() < 8) {
-         throw new IllegalArgumentException("Password must be at least 8 characters long.");
-     }
+    // Generates a 24-hour one-time invite code (admin only)
+    public String createInvite(String callerUsername) {
+        requireAdmin(callerUsername);
+        byte[] bytes = new byte[9];
+        random.nextBytes(bytes);
+        String code = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
 
-     // Check if username already exists
-     if (users().find(Filters.eq("username", username)).first() != null) {
-         throw new IllegalArgumentException("Username is already taken.");
-     }
+        invites().insertOne(new Document("code", code)
+                .append("createdBy", callerUsername)
+                .append("used", false)
+                .append("expiresAt", System.currentTimeMillis() + INVITE_VALID_MS));
+        return code;
+    }
 
-     String passwordHash = hashPassword(password);
-     users().insertOne(new Document("username", username)
-             .append("passwordHash", passwordHash)
-             .append("role", newRole)
-             .append("createdAt", System.currentTimeMillis()));
+    // First-time setup uses env INVITE_CODE; after that, requires admin token OR one-time invite code
+    public String register(String username, String password, String suppliedInviteCode, String authHeader) throws Exception {
+        boolean hasAdmin = users().countDocuments(Filters.eq("role", "admin")) > 0;
+        String cleanInvite = (suppliedInviteCode != null) ? suppliedInviteCode.trim() : "";
+        boolean usingOneTimeInvite = false;
+        String newRole;
 
-     return newRole;
- }
+        if (!hasAdmin) {
+            // Setup mode (runs only once until an admin exists)
+            if (cleanInvite.isEmpty() || !MessageDigest.isEqual(
+                    inviteCode.getBytes(StandardCharsets.UTF_8),
+                    cleanInvite.getBytes(StandardCharsets.UTF_8))) {
+                throw new ConnectionException("You don't have permission to do this.", 403);
+            }
+            newRole = "admin";
+        } else {
+            if (authHeader != null && authHeader.startsWith("Bearer ")) {
+                // Logged-in admin creating an account directly
+                requireAdmin(verifyAuthHeader(authHeader));
+            } else if (!cleanInvite.isEmpty()) {
+                // Self-signup using a valid, unused one-time invite code
+                long now = System.currentTimeMillis();
+                Document invite = invites().find(Filters.and(
+                        Filters.eq("code", cleanInvite),
+                        Filters.eq("used", false),
+                        Filters.gt("expiresAt", now)
+                )).first();
+                if (invite == null) {
+                    throw new ConnectionException("Invalid or expired invite code.", 403);
+                }
+                usingOneTimeInvite = true;
+            } else {
+                throw new ConnectionException("Invite code is required to sign up.", 403);
+            }
+            newRole = "user";
+        }
 
-    // Checks password and returns a signed login token
-    public String login(String username, String password) throws Exception {
+        if (username == null || !username.matches("^[a-zA-Z0-9_-]{2,30}$")) {
+            throw new IllegalArgumentException("Username must be 2-30 characters (letters, numbers, _ or -).");
+        }
+        if (password == null || password.length() < 8) {
+            throw new IllegalArgumentException("Password must be at least 8 characters long.");
+        }
+
+        // Check if username already exists before consuming the invite code
+        if (users().find(Filters.eq("username", username)).first() != null) {
+            throw new IllegalArgumentException("Username is already taken.");
+        }
+
+        if (usingOneTimeInvite) {
+            // Atomically mark the invite as used so two users cannot share one code
+            Document consumed = invites().findOneAndUpdate(
+                    Filters.and(
+                            Filters.eq("code", cleanInvite),
+                            Filters.eq("used", false),
+                            Filters.gt("expiresAt", System.currentTimeMillis())
+                    ),
+                    Updates.set("used", true)
+            );
+            if (consumed == null) {
+                throw new ConnectionException("Invalid or expired invite code.", 403);
+            }
+        }
+
+        String passwordHash = hashPassword(password);
+        users().insertOne(new Document("username", username)
+                .append("passwordHash", passwordHash)
+                .append("role", newRole)
+                .append("createdAt", System.currentTimeMillis()));
+
+        return newRole;
+    }
+
+    public record LoginResult(String token, String role) {}
+
+    // Checks password and returns a signed login token and role
+    public LoginResult login(String username, String password) throws Exception {
         if (username == null || password == null) {
             throw new ConnectionException("Invalid username or password.", 401);
         }
@@ -95,7 +152,8 @@ public class AuthService {
             throw new ConnectionException("Invalid username or password.", 401);
         }
 
-        return createToken(user.getString("username"));
+        String role = user.getString("role") != null ? user.getString("role") : "user";
+        return new LoginResult(createToken(user.getString("username")), role);
     }
 
     // Verifies the "Authorization: Bearer <token>" header and returns the username

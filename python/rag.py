@@ -2,6 +2,7 @@ import re
 import time
 import requests
 
+from cache import LruCache
 from auth import AppError
 from security import (
     build_user_content,
@@ -17,12 +18,27 @@ ANSWER_MODEL = "gemini-3.5-flash-lite"
 DIMENSIONS = 768
 INDEX_NAME = "autoembed_index"
 
+embedding_cache = LruCache(max_size=500, ttl_seconds=0)
+retrieval_cache = LruCache(max_size=200, ttl_seconds=300)
 
-def chunk(text: str, size: int = 300) -> list[str]:
+def chunk(text: str, size: int = 300, overlap: int = 50) -> list[str]:
     text = re.sub(r"\s+", " ", text).strip()
     sentences = re.split(r"(?<=[.!?]) ", text)
     result, current, last = [], "", ""
     for s in sentences:
+        # Fallback for PDF bullet points or headings > size with no periods
+        if len(s) > size:
+            if current:
+                result.append(current)
+                current, last = "", ""
+            step = max(1, size - overlap)
+            for start in range(0, len(s), step):
+                piece = s[start : start + size]
+                result.append(piece)
+                if start + size >= len(s):
+                    break
+            continue
+
         if current and len(current) + len(s) + 1 > size:
             result.append(current)
             current = last
@@ -49,6 +65,16 @@ def embed(text: str, key: str) -> list[float]:
         raise RuntimeError(f"Gemini embed error {r.status_code}")
     return r.json()["embedding"]["values"]
 
+def get_embedding(text: str, key: str) -> list[float]:
+    cache_key = text.strip()
+    cached = embedding_cache.get(cache_key)
+    if cached is not None:
+        return list(cached)
+
+    vector = tuple(embed(text, key))
+    embedding_cache.put(cache_key, vector)
+    return list(vector)
+
 
 def delete_by_document(chunks, doc_id: str, user_id: str) -> int:
     """Deletes chunks for a document owned by user_id."""
@@ -66,6 +92,7 @@ def delete_document(db, doc_id: str, user_id: str):
     deleted = delete_by_document(db["chunks"], doc_id, user_id)
     if deleted == 0:
         raise AppError("Document not found or you are not the owner.", 404)
+    retrieval_cache.clear()
 
 
 def allow_user(db, doc_id: str, owner_id: str, target_user: str):
@@ -84,6 +111,23 @@ def allow_user(db, doc_id: str, owner_id: str, target_user: str):
     if result.matched_count == 0:
         raise AppError("Document not found or you are not the owner.", 404)
 
+    retrieval_cache.clear()
+
+def list_documents(db, user_id: str) -> list[dict]:
+    """Lists unique document filenames visible to user_id."""
+    pipeline = [
+        {"$match": {"userId": user_id}},
+        {"$group": {"_id": "$source", "ownerId": {"$first": "$ownerId"}}},
+        {"$sort": {"_id": 1}},
+    ]
+    docs = []
+    for d in db["chunks"].aggregate(pipeline):
+        source = d.get("_id")
+        if source:
+            owner_id = d.get("ownerId")
+            is_owner = (owner_id is None) or (owner_id == user_id)
+            docs.append({"source": source, "isOwner": is_owner})
+    return docs
 
 def ingest_text(db, source: str, text: str, user_id: str, key: str) -> int:
     chunks = db["chunks"]
@@ -93,13 +137,14 @@ def ingest_text(db, source: str, text: str, user_id: str, key: str) -> int:
     for i, piece in enumerate(pieces):
         chunks.insert_one({
             "text": piece,
-            "embedding": embed(piece, key),
+            "embedding": get_embedding(piece, key),
             "source": source,
             "chunkIndex": i,
             "ownerId": user_id,
             "userId": [user_id],
         })
         time.sleep(0.3)
+    retrieval_cache.clear()
     return len(pieces)
 
 
@@ -108,7 +153,7 @@ def vector_search(chunks, question: str, key: str, k: int = 3, user_id: str | No
         {"$vectorSearch": {
             "index": INDEX_NAME,
             "path": "embedding",
-            "queryVector": embed(question, key),
+            "queryVector": get_embedding(question, key),
             "numCandidates": 50,
             "limit": k,
             "filter": {"userId": user_id},
@@ -153,13 +198,21 @@ def answer(db, question: str, key: str, mode: str = "vector", user_id: str | Non
     chunks = db["chunks"]
     search_mode = mode.lower() if mode and mode.strip() else "vector"
 
-    hits = (
-        hybrid_search(chunks, question, key, 3, user_id)
-        if search_mode == "hybrid"
-        else vector_search(chunks, question, key, 3, user_id)
-    )
+    cache_key = f"{user_id}|{search_mode}|{question.strip().lower()}"
+    sources = retrieval_cache.get(cache_key)
 
-    sources = [h["text"] for h in hits]
+    if sources is None:
+        hits = (
+            hybrid_search(chunks, question, key, 3, user_id)
+            if search_mode == "hybrid"
+            else vector_search(chunks, question, key, 3, user_id)
+        )
+        sources = tuple(h["text"] for h in hits)
+        if sources:
+            retrieval_cache.put(cache_key, sources)
+        print(f"Cache MISS ({search_mode}) for user {user_id}, calling Gemini now")
+    else:
+        print(f"Cache HIT ({search_mode}) for user {user_id}, skipped embed + DB")
     context = "".join(f"- {sanitize_context(t)}\n" for t in sources)
     user_prompt = build_user_content(context, question)
 
@@ -186,4 +239,4 @@ def answer(db, question: str, key: str, mode: str = "vector", user_id: str | Non
         raise RuntimeError(f"Gemini error {r.status_code}")
 
     raw_text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-    return sanitize_answer(raw_text), sources
+    return sanitize_answer(raw_text), list(sources)

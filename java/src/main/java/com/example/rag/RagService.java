@@ -23,6 +23,7 @@ public class RagService {
     // Request record with question and optional mode ("vector" or "hybrid")
     public record AskRequest(String question, String mode) {}
     public record AskResponse(String answer, List<String> sources) {}
+    public record DocumentInfo(String source, boolean isOwner) {}
 
     private static final String MODEL = "gemini-3.5-flash-lite";
     private static final String URL = "https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent";
@@ -80,6 +81,27 @@ public class RagService {
 
         retrievalCache.clear();
     }
+
+      // Lists unique documents the user owns or was allowed to view
+  public List<DocumentInfo> listDocuments(String userId) {
+      List<Document> pipeline = List.of(
+          new Document("$match", new Document("userId", userId)),
+          new Document("$group", new Document("_id", "$source")
+              .append("ownerId", new Document("$first", "$ownerId"))),
+          new Document("$sort", new Document("_id", 1))
+      );
+
+      List<DocumentInfo> docs = new ArrayList<>();
+      for (Document d : mongoClient.getDatabase("rag_db").getCollection("chunks").aggregate(pipeline)) {
+          String source = d.getString("_id");
+          if (source != null) {
+              String ownerId = d.getString("ownerId");
+              boolean isOwner = (ownerId == null) || userId.equals(ownerId);
+              docs.add(new DocumentInfo(source, isOwner));
+          }
+      }
+      return docs;
+  }
 
     // Vector search on autoembed_index filtered strictly by userId
     public List<Document> vectorSearch(MongoClient client, List<Double> queryVector, int limit, String userId) {

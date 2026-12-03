@@ -1,7 +1,309 @@
-.app{ max-width: 720px; margin: 2rem auto; padding: 0 1rem; text-align: left; }
-.row{display: flex; gap: 0.5rem; }
-.row input { flex: 1; padding: 06rem; font-size: 1rem; }
-.row button { padding: 0.6rem 1.2rem; font-size: 1rem; cursor: pointer; }
-.answer { margin-top: 1.25rem; font-weight: 600; white-space: pre-wrap; }
-.source { margin-top: 0.5rem; padding:0.6rem; border-left: 3px solid #888; background: rgba(128, 128, 128, 0.12); font-size: 0.9rem; }
-.error { margin-top: 1rem; color: #c0392b}
+/* Page container using 8-point spacing and readable max width */
+.app {
+  max-width: 720px;
+  margin: 32px auto;
+  padding: 0 16px;
+  color: #111827;
+  text-align: left;
+}
+
+/* Header row with title and action buttons */
+.top-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24px;
+}
+
+.top-bar h1 {
+  margin: 0;
+  font-size: 1.75rem;
+}
+
+.top-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* Centered card for the login form */
+.login-card {
+  max-width: 400px;
+  margin: 48px auto;
+  padding: 24px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.login-card h1 {
+  margin: 0 0 8px 0;
+  font-size: 1.5rem;
+}
+
+.subtitle {
+  margin: 0 0 24px 0;
+  color: #4b5563;
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.field label {
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+
+/* 44px minimum height on inputs and buttons for accessible touch targets */
+.field input,
+.row input {
+  min-height: 44px;
+  padding: 8px 12px;
+  font-size: 1rem;
+  border: 1px solid #9ca3af;
+  border-radius: 6px;
+  box-sizing: border-box;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+}
+
+.row input {
+  flex: 1;
+}
+
+/* Document upload container */
+.upload-card {
+  margin-bottom: 16px;
+  padding: 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background: #f9fafb;
+}
+
+.upload-card input[type='file'] {
+  display: flex;
+  align-items: center;
+  background: #ffffff;
+}
+
+.primary-btn {
+  min-height: 44px;
+  padding: 8px 20px;
+  font-size: 1rem;
+  font-weight: 600;
+  color: #ffffff;
+  background: #1d4ed8;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.primary-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.logout-btn,
+.secondary-btn {
+  min-height: 44px;
+  padding: 8px 16px;
+  font-size: 0.95rem;
+  color: #111827;
+  background: #f3f4f6;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.secondary-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+/* Text-style toggle button under the login submit button */
+.link-btn {
+  min-height: 44px;
+  padding: 8px;
+  font-size: 0.95rem;
+  color: #1d4ed8;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+/* Green confirmation banner for signup success and invite code display */
+.success-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding: 12px;
+  color: #166534;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-radius: 6px;
+}
+
+/* Red alert banner with high contrast */
+.error-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 12px;
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 6px;
+}
+
+.retry-btn {
+  margin-left: auto;
+  min-height: 36px;
+  padding: 4px 12px;
+  color: #b91c1c;
+  background: #ffffff;
+  border: 1px solid #b91c1c;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+/* Document list card */
+.docs-card {
+  margin-bottom: 16px;
+  padding: 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background: #f9fafb;
+}
+
+.section-title {
+  margin: 0 0 8px 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: #111827;
+}
+
+.muted-text {
+  margin: 0;
+  font-size: 0.9rem;
+  color: #4b5563;
+}
+
+.doc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.doc-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+}
+
+.doc-name {
+  flex: 1;
+  font-size: 0.95rem;
+  color: #111827;
+  word-break: break-word;
+}
+
+.doc-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.shared-badge {
+  padding: 4px 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #374151;
+  background: #e5e7eb;
+  border-radius: 4px;
+}
+
+/* Red delete and confirmation button */
+.danger-btn {
+  min-height: 44px;
+  padding: 8px 16px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #ffffff;
+  background: #b91c1c;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.danger-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+/* Distinct display box for the AI answer */
+.answer-box {
+  margin-top: 24px;
+  padding: 16px;
+  border: 1px solid #93c5fd;
+  border-left: 4px solid #1d4ed8;
+  border-radius: 8px;
+  background: #eff6ff;
+}
+
+.box-title {
+  margin: 0 0 8px 0;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #1e40af;
+}
+
+.answer {
+  margin: 0;
+  font-weight: 500;
+  line-height: 1.5;
+  color: #111827;
+  white-space: pre-wrap;
+}
+
+.sources-box {
+  margin-top: 16px;
+}
+
+.sources-title {
+  margin: 0 0 8px 0;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #374151;
+}
+
+.source {
+  margin-top: 8px;
+  padding: 12px;
+  border-left: 3px solid #4b5563;
+  background: #f3f4f6;
+  font-size: 0.9rem;
+}

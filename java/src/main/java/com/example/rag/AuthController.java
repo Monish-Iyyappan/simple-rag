@@ -31,8 +31,16 @@ public class AuthController{
 
     @PostMapping("/login")
     public Map<String, String> login(@RequestBody AuthRequest request, HttpServletRequest httpRequest) throws Exception{
-        String token = authService.login(request.username(), request.password());
-        return Map.of("token", token, "username", request.username());
+        AuthService.LoginResult result = authService.login(request.username(), request.password());
+        return Map.of("token", result.token(), "username", request.username(), "role", result.role());
+    }
+
+    // Generates a one-time invite code (admin only)
+    @PostMapping("/invites")
+    public Map<String, String> createInvite(HttpServletRequest httpRequest) {
+        String callerUsername = (String) httpRequest.getAttribute("userId");
+        String code = authService.createInvite(callerUsername);
+        return Map.of("inviteCode", code);
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
