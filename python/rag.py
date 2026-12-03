@@ -16,12 +16,17 @@ BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
 EMBED_MODEL = "gemini-embedding-001"
 ANSWER_MODEL = "gemini-3.5-flash-lite"
 DIMENSIONS = 768
+# Safe default for free-tier keys; raise up to 100 on higher API tiers
+BATCH_SIZE = 25
 INDEX_NAME = "autoembed_index"
+
+# Reuse one HTTP session so Gemini requests share TCP/TLS connections
+http = requests.Session()
 
 embedding_cache = LruCache(max_size=500, ttl_seconds=0)
 retrieval_cache = LruCache(max_size=200, ttl_seconds=300)
 
-def chunk(text: str, size: int = 300, overlap: int = 50) -> list[str]:
+def chunk(text: str, size: int = 600, overlap: int = 100) -> list[str]:
     text = re.sub(r"\s+", " ", text).strip()
     sentences = re.split(r"(?<=[.!?]) ", text)
     result, current, last = [], "", ""
@@ -50,7 +55,7 @@ def chunk(text: str, size: int = 300, overlap: int = 50) -> list[str]:
 
 
 def embed(text: str, key: str) -> list[float]:
-    r = requests.post(
+    r = http.post(
         BASE + EMBED_MODEL + ":embedContent",
         headers={"x-goog-api-key": key},
         json={
@@ -64,6 +69,77 @@ def embed(text: str, key: str) -> list[float]:
     if r.status_code != 200:
         raise RuntimeError(f"Gemini embed error {r.status_code}")
     return r.json()["embedding"]["values"]
+
+
+def embed_batch(texts: list[str], key: str) -> list[list[float]]:
+    """Embeds a list of texts in batches of BATCH_SIZE using one HTTP request per batch."""
+    all_vectors = []
+    for start in range(0, len(texts), BATCH_SIZE):
+        end = min(start + BATCH_SIZE, len(texts))
+        batch = texts[start:end]
+        payload = {
+            "requests": [
+                {
+                    "model": f"models/{EMBED_MODEL}",
+                    "content": {"parts": [{"text": t}]},
+                    "outputDimensionality": DIMENSIONS,
+                }
+                for t in batch
+            ]
+        }
+
+        # Retry twice (30s each = 60s total) so a 1-minute free-tier limit can reset
+        for attempt in range(3):
+            r = http.post(
+                BASE + EMBED_MODEL + ":batchEmbedContents",
+                headers={"x-goog-api-key": key},
+                json=payload,
+                timeout=60,
+            )
+            if r.status_code in (400, 401, 403):
+                raise AppError("API_KEY_REJECTED", 400)
+            if r.status_code in (429, 503) and attempt < 2:
+                time.sleep(30)
+                continue
+            break
+
+        if r.status_code != 200:
+            raise RuntimeError(f"Gemini batch embed error {r.status_code}")
+
+        embeddings = r.json().get("embeddings", [])
+        if len(embeddings) != len(batch):
+            raise RuntimeError("Gemini batch embed returned an unexpected count.")
+        all_vectors.extend(item["values"] for item in embeddings)
+
+        # Brief pause between batches to avoid spiking tokens per minute
+        if end < len(texts):
+            time.sleep(2)
+
+    return all_vectors
+
+
+def get_embeddings_batch(texts: list[str], key: str) -> list[list[float]]:
+    """Uses cached vectors first, then calls batch embedding only for missing chunks."""
+    vectors = {}
+    missing = []
+    seen_missing = set()
+
+    for t in texts:
+        cache_key = t.strip()
+        cached = embedding_cache.get(cache_key)
+        if cached is not None:
+            vectors[cache_key] = list(cached)
+        elif cache_key not in seen_missing:
+            seen_missing.add(cache_key)
+            missing.append(cache_key)
+
+    if missing:
+        new_vectors = embed_batch(missing, key)
+        for cache_key, vec in zip(missing, new_vectors):
+            embedding_cache.put(cache_key, tuple(vec))
+            vectors[cache_key] = vec
+
+    return [vectors[t.strip()] for t in texts]
 
 def get_embedding(text: str, key: str) -> list[float]:
     cache_key = text.strip()
@@ -134,16 +210,22 @@ def ingest_text(db, source: str, text: str, user_id: str, key: str) -> int:
     pieces = chunk(text)
     delete_by_document(chunks, source, user_id)
 
-    for i, piece in enumerate(pieces):
-        chunks.insert_one({
+    # Embed all chunks in batches, then write them to MongoDB in one bulk insert
+    vectors = get_embeddings_batch(pieces, key)
+    docs = [
+        {
             "text": piece,
-            "embedding": get_embedding(piece, key),
+            "embedding": vec,
             "source": source,
             "chunkIndex": i,
             "ownerId": user_id,
             "userId": [user_id],
-        })
-        time.sleep(0.3)
+        }
+        for i, (piece, vec) in enumerate(zip(pieces, vectors))
+    ]
+    if docs:
+        chunks.insert_many(docs)
+
     retrieval_cache.clear()
     return len(pieces)
 
@@ -193,12 +275,18 @@ def hybrid_search(chunks, question: str, key: str, k: int = 3, user_id: str | No
     return [dict(docs[i], score=scores[i]) for i in best]
 
 
+def normalize_cache_question(question: str) -> str:
+    """Lowercases and strips extra spaces and trailing punctuation so similar questions hit cache."""
+    cleaned = re.sub(r"\s+", " ", question).strip().lower()
+    return cleaned.rstrip("?.!,;:").strip()
+
+
 def answer(db, question: str, key: str, mode: str = "vector", user_id: str | None = None):
     validate_question(question)
     chunks = db["chunks"]
     search_mode = mode.lower() if mode and mode.strip() else "vector"
 
-    cache_key = f"{user_id}|{search_mode}|{question.strip().lower()}"
+    cache_key = f"{user_id}|{search_mode}|{normalize_cache_question(question)}"
     sources = retrieval_cache.get(cache_key)
 
     if sources is None:
@@ -222,7 +310,7 @@ def answer(db, question: str, key: str, mode: str = "vector", user_id: str | Non
     }
 
     for attempt in range(4):
-        r = requests.post(
+        r = http.post(
             BASE + ANSWER_MODEL + ":generateContent",
             headers={"x-goog-api-key": key},
             json=payload,

@@ -32,8 +32,9 @@ function App() {
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState('')
   const [sources, setSources] = useState<string[]>([])
-  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([])
   const [uploading, setUploading] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState('')
   const [uploadMessage, setUploadMessage] = useState('')
   const [documents, setDocuments] = useState<DocumentInfo[]>([])
   const [loadingDocs, setLoadingDocs] = useState(false)
@@ -57,7 +58,8 @@ function App() {
     setQuestion('')
     setAnswer('')
     setSources([])
-    setSelectedFile(null)
+    setSelectedFiles([])
+    setUploadProgress('')
     setUploadMessage('')
     setDocuments([])
     setLoadingDocs(false)
@@ -134,57 +136,94 @@ function App() {
     }
   }
 
-  // Validate and upload a .txt or .md document to /api/ingest
-  async function uploadFile() {
+  // Validate and upload one or more selected files sequentially to /api/ingest
+  async function uploadFiles() {
     setError('')
     setRetryTarget('')
     setUploadMessage('')
+    setDocMessage('')
 
-    if (!selectedFile) {
-      setError('Please choose a .txt, .md, or .pdf file first.')
-      return
-    }
-    const lowerName = selectedFile.name.toLowerCase()
-    if (!lowerName.endsWith('.txt') && !lowerName.endsWith('.md') && !lowerName.endsWith('.pdf')) {
-      setError('Only .txt, .md, and .pdf files are allowed.')
-      return
-    }
-    if (selectedFile.size === 0) {
-      setError('File cannot be empty.')
-      return
-    }
-    if (selectedFile.size > MAX_FILE_BYTES) {
-      setError('File exceeds 5MB limit.')
+    if (selectedFiles.length === 0) {
+      setError('Please choose at least one .txt, .md, or .pdf file first.')
       return
     }
 
     setUploading(true)
+    const uploadedNames: string[] = []
+    const failedMessages: string[] = []
+    const failedFiles: File[] = []
+    let sawServerError = false
+
     try {
-      // Send file as multipart FormData (apiFetch leaves Content-Type for browser)
-      const form = new FormData()
-      form.append('file', selectedFile)
-      const data = await apiFetch<IngestResponse>(
-        '/api/ingest',
-        { method: 'POST', body: form },
-        handleSessionExpired
-      )
-      setUploadMessage(`Uploaded ${data.source}.`)
-      setDocMessage('')
-      setSelectedFile(null)
-      if (fileInputRef.current) {
-        fileInputRef.current.value = ''
+      for (let i = 0; i < selectedFiles.length; i++) {
+        const file = selectedFiles[i]
+        setUploadProgress(`Uploading ${i + 1} of ${selectedFiles.length}: ${file.name}...`)
+
+        const lowerName = file.name.toLowerCase()
+        if (!lowerName.endsWith('.txt') && !lowerName.endsWith('.md') && !lowerName.endsWith('.pdf')) {
+          failedMessages.push(`${file.name}: Only .txt, .md, and .pdf files are allowed.`)
+          failedFiles.push(file)
+          continue
+        }
+        if (file.size === 0) {
+          failedMessages.push(`${file.name}: File cannot be empty.`)
+          failedFiles.push(file)
+          continue
+        }
+        if (file.size > MAX_FILE_BYTES) {
+          failedMessages.push(`${file.name}: File exceeds 5MB limit.`)
+          failedFiles.push(file)
+          continue
+        }
+
+        try {
+          // Send each file as its own multipart FormData request
+          const form = new FormData()
+          form.append('file', file)
+          const data = await apiFetch<IngestResponse>(
+            '/api/ingest',
+            { method: 'POST', body: form },
+            handleSessionExpired
+          )
+          uploadedNames.push(data.source)
+        } catch (e) {
+          // Stop queue immediately if token expired and user was logged out
+          if (!getToken()) {
+            return
+          }
+          if (e instanceof ApiError) {
+            failedMessages.push(`${file.name}: ${e.message}`)
+            if (e.isServerError) sawServerError = true
+          } else {
+            failedMessages.push(`${file.name}: Something went wrong on our side. Please try again.`)
+            sawServerError = true
+          }
+          failedFiles.push(file)
+        }
       }
-      await loadDocuments()
-    } catch (e) {
-      if (e instanceof ApiError) {
-        setError(e.message)
-        setRetryTarget(e.isServerError ? 'upload' : '')
+
+      if (uploadedNames.length > 0) {
+        const label =
+          uploadedNames.length === 1
+            ? uploadedNames[0]
+            : `${uploadedNames.length} files (${uploadedNames.join(', ')})`
+        setUploadMessage(`Uploaded ${label}.`)
+        await loadDocuments()
+      }
+
+      if (failedMessages.length > 0) {
+        setSelectedFiles(failedFiles)
+        setError(failedMessages.join(' | '))
+        setRetryTarget(sawServerError ? 'upload' : '')
       } else {
-        setError('Something went wrong on our side. Please try again.')
-        setRetryTarget('upload')
+        setSelectedFiles([])
+        if (fileInputRef.current) {
+          fileInputRef.current.value = ''
+        }
       }
     } finally {
       setUploading(false)
+      setUploadProgress('')
     }
   }
 
@@ -303,16 +342,17 @@ function App() {
         </div>
       )}
 
-      {/* Document upload card (.txt, .md, and .pdf up to 5MB) */}
+      {/* Document upload card (.txt, .md, and .pdf up to 5MB, single or multiple files) */}
       <section className="upload-card">
         <div className="row">
           <input
             ref={fileInputRef}
-            aria-label="Upload document"
+            aria-label="Upload documents"
             type="file"
+            multiple
             accept=".txt,.md,.pdf"
             onChange={(e) => {
-              setSelectedFile(e.target.files?.[0] ?? null)
+              setSelectedFiles(Array.from(e.target.files ?? []))
               setUploadMessage('')
             }}
             disabled={uploading}
@@ -320,12 +360,21 @@ function App() {
           <button
             type="button"
             className="secondary-btn"
-            onClick={() => void uploadFile()}
-            disabled={uploading || !selectedFile}
+            onClick={() => void uploadFiles()}
+            disabled={uploading || selectedFiles.length === 0}
           >
-            {uploading ? 'Uploading...' : 'Upload'}
+            {uploading
+              ? 'Uploading...'
+              : selectedFiles.length > 1
+                ? `Upload (${selectedFiles.length})`
+                : 'Upload'}
           </button>
         </div>
+        {uploadProgress && (
+          <p className="muted-text" role="status" style={{ marginTop: '8px' }}>
+            {uploadProgress}
+          </p>
+        )}
       </section>
 
       {uploadMessage && (
@@ -413,7 +462,7 @@ function App() {
               className="retry-btn"
               onClick={() =>
                 void (retryTarget === 'upload'
-                  ? uploadFile()
+                  ? uploadFiles()
                   : retryTarget === 'docs'
                     ? loadDocuments()
                     : ask())

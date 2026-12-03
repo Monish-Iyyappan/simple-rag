@@ -14,8 +14,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Service
 public class RagService {
@@ -166,13 +169,54 @@ public class RagService {
         return immutable;
     }
 
+    // Uses cached vectors first, then calls batch embedding only for missing chunks
+    private List<List<Double>> getEmbeddingsBatch(List<String> texts) throws Exception {
+        Map<String, List<Double>> vectors = new HashMap<>();
+        List<String> missing = new ArrayList<>();
+        Set<String> seenMissing = new HashSet<>();
+
+        for (String text : texts) {
+            String key = text.trim();
+            List<Double> cached = embeddingCache.get(key);
+            if (cached != null) {
+                vectors.put(key, cached);
+            } else if (seenMissing.add(key)) {
+                missing.add(key);
+            }
+        }
+
+        if (!missing.isEmpty()) {
+            List<List<Double>> newVectors = App.embedBatch(missing, apiKey);
+            for (int i = 0; i < missing.size(); i++) {
+                String key = missing.get(i);
+                List<Double> vec = newVectors.get(i);
+                embeddingCache.put(key, vec);
+                vectors.put(key, vec);
+            }
+        }
+
+        List<List<Double>> result = new ArrayList<>(texts.size());
+        for (String text : texts) {
+            result.add(vectors.get(text.trim()));
+        }
+        return result;
+    }
+
+    // Lowercases and strips extra spaces and trailing punctuation so similar questions hit cache
+    private String normalizeCacheQuestion(String question) {
+        return question.trim().toLowerCase()
+                .replaceAll("\\s+", " ")
+                .replaceAll("[?.!,;:]+$", "")
+                .trim();
+    }
+
     // Answers question using per-request credentials
     public AskResponse ask(String question, String mode, String userId) throws Exception {
         PromptGuard.validateQuestion(question);
 
         String searchMode = (mode != null && !mode.isBlank()) ? mode.toLowerCase() : "vector";
 
-        String cacheKey = userId + "|" + searchMode + "|" + question.trim().toLowerCase();
+        String cacheKey = userId + "|" + searchMode + "|" + normalizeCacheQuestion(question);
         List<String> sources = retrievalCache.get(cacheKey);
 
         if (sources == null) {
@@ -245,24 +289,27 @@ public class RagService {
         return new AskResponse(answer, sources);
     }
 
-    // Ingests text into chunks using per-request credentials
+    // Ingests text into chunks in batches, then inserts all chunks in one MongoDB call
     public int ingest(String source, String text, String userId) throws Exception {
-        List<String> pieces = chunker.chunk(text, 300, 50);
+        List<String> pieces = chunker.chunk(text, 600, 100);
 
-        // Build and ping Mongo client per request
         var chunks = mongoClient.getDatabase("rag_db").getCollection("chunks");
         deleteByDocument(mongoClient, source, userId);
 
+        List<List<Double>> embeddings = getEmbeddingsBatch(pieces);
+        List<Document> docs = new ArrayList<>(pieces.size());
         for (int i = 0; i < pieces.size(); i++) {
-            List<Double> embedding = getEmbedding(pieces.get(i));
-            chunks.insertOne(new Document("text", pieces.get(i))
-                    .append("embedding", embedding)
+            docs.add(new Document("text", pieces.get(i))
+                    .append("embedding", embeddings.get(i))
                     .append("source", source)
                     .append("chunkIndex", i)
                     .append("ownerId", userId)
                     .append("userId", List.of(userId)));
-            Thread.sleep(300);
         }
+        if (!docs.isEmpty()) {
+            chunks.insertMany(docs);
+        }
+
         retrievalCache.clear();
         return pieces.size();
     }
