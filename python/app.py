@@ -124,6 +124,11 @@ def create_invite(request: Request):
     return {"inviteCode": code}
 
 
+@app.get("/users")
+def list_users(request: Request):
+    return auth_service.list_usernames(request.state.user_id)
+
+
 @app.post("/ingest")
 async def ingest(request: Request, file: UploadFile = File(...)):
     user_id = request.state.user_id
@@ -190,3 +195,10 @@ def allow_user(doc_id: str, body: AllowRequest, request: Request):
     owner_id = request.state.user_id
     rag.allow_user(db, doc_id, owner_id, body.username)
     return {"document": doc_id, "allowedUser": body.username, "owner": owner_id}
+
+
+@app.delete("/documents/{doc_id}/allow/{username}")
+def revoke_user(doc_id: str, username: str, request: Request):
+    owner_id = request.state.user_id
+    rag.revoke_user(db, doc_id, owner_id, username)
+    return {"document": doc_id, "removedUser": username, "owner": owner_id}

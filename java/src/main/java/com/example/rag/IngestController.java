@@ -102,6 +102,14 @@ public class IngestController {
         return Map.of("document", docId, "allowedUser", body.username(), "owner", ownerId);
     }
 
+    // Removes another user's read access to an owned document
+    @DeleteMapping("/documents/{docId}/allow/{username}")
+    public Map<String, Object> revokeUser(@PathVariable String docId, @PathVariable String username, HttpServletRequest request) {
+        String ownerId = (String) request.getAttribute("userId");
+        rag.revokeUser(docId, ownerId, username);
+        return Map.of("document", docId, "removedUser", username, "owner", ownerId);
+    }
+
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<String> handleFileTooLarge(MaxUploadSizeExceededException e) {
         return ResponseEntity.status(400).body("File exceeds 5MB limit.");

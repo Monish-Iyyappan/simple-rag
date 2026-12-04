@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import './App.css'
 import { Login } from './Login'
 import { ApiError, apiFetch, clearToken, getRole, getToken } from './api'
@@ -22,6 +22,7 @@ type IngestResponse = {
 type DocumentInfo = {
   source: string
   isOwner: boolean
+  sharedWith?: string[]
 }
 
 function App() {
@@ -30,6 +31,7 @@ function App() {
   const [isAdmin, setIsAdmin] = useState(() => getRole() === 'admin')
   const [sessionMessage, setSessionMessage] = useState('')
   const [question, setQuestion] = useState('')
+  const [mode, setMode] = useState<'vector' | 'hybrid'>('vector')
   const [answer, setAnswer] = useState('')
   const [sources, setSources] = useState<string[]>([])
   const [selectedFiles, setSelectedFiles] = useState<File[]>([])
@@ -40,6 +42,15 @@ function App() {
   const [loadingDocs, setLoadingDocs] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState('')
   const [deletingDoc, setDeletingDoc] = useState('')
+  const [availableUsers, setAvailableUsers] = useState<string[]>([])
+  const [loadingUsers, setLoadingUsers] = useState(false)
+  const [selectedShareDocs, setSelectedShareDocs] = useState<string[]>([])
+  const [shareUsername, setShareUsername] = useState('')
+  const [sharing, setSharing] = useState(false)
+  const [shareProgress, setShareProgress] = useState('')
+  const [shareError, setShareError] = useState('')
+  const [shareNotice, setShareNotice] = useState('')
+  const [revokingKey, setRevokingKey] = useState('')
   const [docMessage, setDocMessage] = useState('')
   const [inviteCode, setInviteCode] = useState('')
   const [copied, setCopied] = useState(false)
@@ -48,14 +59,18 @@ function App() {
   const [error, setError] = useState('')
   const [retryTarget, setRetryTarget] = useState<'ask' | 'upload' | 'docs' | ''>('')
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const shareDialogRef = useRef<HTMLDialogElement>(null)
+  const shareTitleId = useId()
 
   // Clear token and reset screen back to the login page
   function handleLogout(notice = '') {
     clearToken()
+    shareDialogRef.current?.close()
     setLoggedIn(false)
     setIsAdmin(false)
     setSessionMessage(notice)
     setQuestion('')
+    setMode('vector')
     setAnswer('')
     setSources([])
     setSelectedFiles([])
@@ -65,12 +80,45 @@ function App() {
     setLoadingDocs(false)
     setConfirmDelete('')
     setDeletingDoc('')
+    setAvailableUsers([])
+    setLoadingUsers(false)
+    setSelectedShareDocs([])
+    setShareUsername('')
+    setSharing(false)
+    setShareProgress('')
+    setShareError('')
+    setShareNotice('')
+    setRevokingKey('')
     setDocMessage('')
     setInviteCode('')
     setCopied(false)
     setError('')
     setRetryTarget('')
   }
+
+  // Fallback light-dismiss (click outside) for browsers without native <dialog closedby="any">
+  useEffect(() => {
+    const dialog = shareDialogRef.current
+    if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return
+
+    const outside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect()
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom
+    }
+    let pressedOutside = false
+    const onDown = (e: PointerEvent) => {
+      pressedOutside = outside(e)
+    }
+    const onUp = (e: PointerEvent) => {
+      if (pressedOutside && outside(e)) dialog.close()
+    }
+    dialog.addEventListener('pointerdown', onDown)
+    dialog.addEventListener('pointerup', onUp)
+    return () => {
+      dialog.removeEventListener('pointerdown', onDown)
+      dialog.removeEventListener('pointerup', onUp)
+    }
+  }, [loggedIn])
 
   // Called when an API call returns 401 so user sees why they were logged out
   function handleSessionExpired() {
@@ -117,7 +165,7 @@ function App() {
         '/api/ask',
         {
           method: 'POST',
-          body: JSON.stringify({ question }),
+          body: JSON.stringify({ question, mode }),
         },
         handleSessionExpired
       )
@@ -255,6 +303,146 @@ function App() {
     }
   }
 
+  // Open the Share modal and fetch registered usernames once for instant filtering
+  async function openShareDialog() {
+    setConfirmDelete('')
+    setDocMessage('')
+    setError('')
+    setShareError('')
+    setShareNotice('')
+    setShareProgress('')
+    setShareUsername('')
+    setSelectedShareDocs([])
+    shareDialogRef.current?.showModal()
+
+    setLoadingUsers(true)
+    try {
+      const users = await apiFetch<string[]>('/api/users', {}, handleSessionExpired)
+      setAvailableUsers(users)
+    } catch (e) {
+      if (!getToken()) return
+      if (e instanceof ApiError) {
+        setShareError(e.message)
+      } else {
+        setShareError('Something went wrong on our side. Please try again.')
+      }
+    } finally {
+      setLoadingUsers(false)
+    }
+  }
+
+  function closeShareDialog() {
+    shareDialogRef.current?.close()
+  }
+
+  function resetShareDialogState() {
+    setShareUsername('')
+    setSelectedShareDocs([])
+    setShareProgress('')
+    setShareError('')
+    setShareNotice('')
+  }
+
+  function toggleShareDoc(source: string) {
+    setSelectedShareDocs((prev) =>
+      prev.includes(source) ? prev.filter((item) => item !== source) : [...prev, source]
+    )
+  }
+
+  function toggleAllShareDocs(ownedSources: string[]) {
+    setSelectedShareDocs((prev) => (prev.length === ownedSources.length ? [] : ownedSources))
+  }
+
+  // Share all checked owned documents with the selected username
+  async function shareSelectedDocuments() {
+    const cleanUser = shareUsername.trim()
+    setShareError('')
+    setShareNotice('')
+
+    if (!cleanUser) {
+      setShareError('Please enter or select a username.')
+      return
+    }
+    if (selectedShareDocs.length === 0) {
+      setShareError('Please select at least one document to share.')
+      return
+    }
+
+    setSharing(true)
+    const succeeded: string[] = []
+    const failedDocs: string[] = []
+    const failedErrors: string[] = []
+
+    try {
+      for (let i = 0; i < selectedShareDocs.length; i++) {
+        const docId = selectedShareDocs[i]
+        setShareProgress(`Sharing ${i + 1} of ${selectedShareDocs.length}: ${docId}...`)
+        try {
+          await apiFetch(
+            `/api/documents/${encodeURIComponent(docId)}/allow`,
+            {
+              method: 'POST',
+              body: JSON.stringify({ username: cleanUser }),
+            },
+            handleSessionExpired
+          )
+          succeeded.push(docId)
+        } catch (e) {
+          if (!getToken()) return
+          failedDocs.push(docId)
+          if (e instanceof ApiError) {
+            failedErrors.push(`${docId}: ${e.message}`)
+          } else {
+            failedErrors.push(`${docId}: Something went wrong on our side. Please try again.`)
+          }
+        }
+      }
+
+      if (succeeded.length > 0) {
+        await loadDocuments()
+      }
+
+      if (failedErrors.length === 0) {
+        const label = succeeded.length === 1 ? succeeded[0] : `${succeeded.length} files`
+        closeShareDialog()
+        setDocMessage(`Shared ${label} with ${cleanUser}.`)
+      } else {
+        setSelectedShareDocs(failedDocs)
+        setShareError(failedErrors.join(' | '))
+      }
+    } finally {
+      setSharing(false)
+      setShareProgress('')
+    }
+  }
+
+  // Remove a shared user's access from an owned document
+  async function revokeAccess(docId: string, targetUser: string) {
+    const key = `${docId}|${targetUser}`
+    setRevokingKey(key)
+    setShareError('')
+    setShareNotice('')
+
+    try {
+      await apiFetch(
+        `/api/documents/${encodeURIComponent(docId)}/allow/${encodeURIComponent(targetUser)}`,
+        { method: 'DELETE' },
+        handleSessionExpired
+      )
+      await loadDocuments()
+      setShareNotice(`Removed ${targetUser}'s access to ${docId}.`)
+    } catch (e) {
+      if (!getToken()) return
+      if (e instanceof ApiError) {
+        setShareError(e.message)
+      } else {
+        setShareError('Something went wrong on our side. Please try again.')
+      }
+    } finally {
+      setRevokingKey('')
+    }
+  }
+
   // Generate a one-time invite code (backend enforces admin permission)
   async function createInvite() {
     setInviting(true)
@@ -309,6 +497,12 @@ function App() {
   }
 
   // Show shared question page (Invite button shown only for admins)
+  const ownedDocs = documents.filter((doc) => doc.isOwner)
+  const ownedSources = ownedDocs.map((doc) => doc.source)
+  const matchingUsers = availableUsers
+    .filter((user) => user.toLowerCase().includes(shareUsername.trim().toLowerCase()))
+    .slice(0, 8)
+
   return (
     <main className="app">
       <header className="top-bar">
@@ -371,7 +565,7 @@ function App() {
           </button>
         </div>
         {uploadProgress && (
-          <p className="muted-text" role="status" style={{ marginTop: '8px' }}>
+          <p className="muted-text" role="status">
             {uploadProgress}
           </p>
         )}
@@ -383,9 +577,21 @@ function App() {
         </div>
       )}
 
-      {/* List of documents the user owns or can read, with delete for owners */}
+      {/* List of documents the user owns or can read, with Share button in card header */}
       <section className="docs-card" aria-label="Your documents">
-        <h2 className="section-title">Your Documents</h2>
+        <div className="docs-header">
+          <h2 className="section-title">
+            Your Documents{documents.length > 0 ? ` (${documents.length})` : ''}
+          </h2>
+          <button
+            type="button"
+            className="secondary-btn"
+            onClick={() => void openShareDialog()}
+            disabled={ownedDocs.length === 0 || Boolean(deletingDoc)}
+          >
+            Share
+          </button>
+        </div>
         {loadingDocs && documents.length === 0 ? (
           <p className="muted-text">Loading documents...</p>
         ) : documents.length === 0 ? (
@@ -420,7 +626,11 @@ function App() {
                   <button
                     type="button"
                     className="danger-btn"
-                    onClick={() => setConfirmDelete(doc.source)}
+                    onClick={() => {
+                      setConfirmDelete(doc.source)
+                      setDocMessage('')
+                      setError('')
+                    }}
                     disabled={Boolean(deletingDoc)}
                   >
                     Delete
@@ -431,6 +641,172 @@ function App() {
           </ul>
         )}
       </section>
+
+      {/* Modal dialog for multi-file sharing, user suggestions, and removing shared access */}
+      <dialog
+        ref={shareDialogRef}
+        className="share-dialog"
+        aria-labelledby={shareTitleId}
+        onClose={resetShareDialogState}
+        {...({ closedby: 'any' } as Record<string, string>)}
+      >
+        <div className="dialog-header">
+          <h1 id={shareTitleId} className="dialog-title">
+            Share Documents
+          </h1>
+          <button
+            type="button"
+            className="secondary-btn"
+            onClick={closeShareDialog}
+            disabled={sharing}
+            aria-label="Close share dialog"
+          >
+            Close
+          </button>
+        </div>
+
+        <div className="field">
+          <label htmlFor="share-username">Share with username</label>
+          <input
+            id="share-username"
+            type="text"
+            autoFocus
+            value={shareUsername}
+            onChange={(e) => setShareUsername(e.target.value)}
+            placeholder="Type a username..."
+            disabled={sharing}
+          />
+        </div>
+
+        {/* Clickable registered username suggestions filtered from GET /api/users */}
+        <div className="suggestions-box" aria-label="Matching users">
+          {loadingUsers ? (
+            <p className="muted-text">Loading users...</p>
+          ) : availableUsers.length === 0 ? (
+            <p className="muted-text">No other registered users found.</p>
+          ) : matchingUsers.length === 0 ? (
+            <p className="muted-text">No matching users.</p>
+          ) : (
+            <div className="user-chips">
+              {matchingUsers.map((user) => (
+                <button
+                  key={user}
+                  type="button"
+                  className={
+                    shareUsername.trim() === user ? 'user-chip user-chip-active' : 'user-chip'
+                  }
+                  onClick={() => setShareUsername(user)}
+                  disabled={sharing}
+                >
+                  {user}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="docs-header">
+          <span className="section-title">
+            Your Owned Files ({selectedShareDocs.length} selected)
+          </span>
+          {ownedDocs.length > 1 && (
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={() => toggleAllShareDocs(ownedSources)}
+              disabled={sharing}
+            >
+              {selectedShareDocs.length === ownedDocs.length ? 'Clear all' : 'Select all'}
+            </button>
+          )}
+        </div>
+
+        {ownedDocs.length === 0 ? (
+          <p className="muted-text">You do not own any documents to share yet.</p>
+        ) : (
+          <ul className="share-checklist">
+            {ownedDocs.map((doc) => {
+              const checked = selectedShareDocs.includes(doc.source)
+              const sharedUsers = doc.sharedWith ?? []
+              return (
+                <li key={doc.source} className="share-check-item">
+                  <label className="share-check-label">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleShareDoc(doc.source)}
+                      disabled={sharing}
+                    />
+                    <span className="doc-name">{doc.source}</span>
+                  </label>
+                  {sharedUsers.length > 0 && (
+                    <div className="shared-users-row">
+                      <span className="muted-text">Shared with:</span>
+                      {sharedUsers.map((user) => {
+                        const isRevoking = revokingKey === `${doc.source}|${user}`
+                        return (
+                          <button
+                            key={user}
+                            type="button"
+                            className="revoke-chip"
+                            onClick={() => void revokeAccess(doc.source, user)}
+                            disabled={sharing || Boolean(revokingKey)}
+                            aria-label={`Remove ${user} from ${doc.source}`}
+                          >
+                            {isRevoking ? `Removing ${user}...` : `${user} ×`}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+
+        {shareProgress && (
+          <p className="muted-text" role="status">
+            {shareProgress}
+          </p>
+        )}
+
+        {shareNotice && (
+          <div className="success-box" role="status">
+            <span>{shareNotice}</span>
+          </div>
+        )}
+
+        {shareError && (
+          <div className="error-box" role="alert">
+            <span aria-hidden="true">⚠</span>
+            <span>{shareError}</span>
+          </div>
+        )}
+
+        <div className="dialog-actions">
+          <button
+            type="button"
+            className="secondary-btn"
+            onClick={closeShareDialog}
+            disabled={sharing}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={() => void shareSelectedDocuments()}
+            disabled={sharing || selectedShareDocs.length === 0}
+          >
+            {sharing
+              ? 'Sharing...'
+              : selectedShareDocs.length > 1
+                ? `Share (${selectedShareDocs.length})`
+                : 'Share Selected'}
+          </button>
+        </div>
+      </dialog>
 
       {docMessage && (
         <div className="success-box" role="status">
@@ -447,6 +823,16 @@ function App() {
           placeholder="Type your question"
           disabled={loading}
         />
+        <select
+          className="mode-select"
+          aria-label="Search mode"
+          value={mode}
+          onChange={(e) => setMode(e.target.value as 'vector' | 'hybrid')}
+          disabled={loading}
+        >
+          <option value="vector">Meaning Only</option>
+          <option value="hybrid">Smart Search</option>
+        </select>
         <button type="button" className="primary-btn" onClick={() => void ask()} disabled={loading}>
           {loading ? 'Thinking...' : 'Ask'}
         </button>

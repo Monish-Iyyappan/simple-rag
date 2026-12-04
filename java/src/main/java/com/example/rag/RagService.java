@@ -26,7 +26,7 @@ public class RagService {
     // Request record with question and optional mode ("vector" or "hybrid")
     public record AskRequest(String question, String mode) {}
     public record AskResponse(String answer, List<String> sources) {}
-    public record DocumentInfo(String source, boolean isOwner) {}
+    public record DocumentInfo(String source, boolean isOwner, List<String> sharedWith) {}
 
     private static final String MODEL = "gemini-3.5-flash-lite";
     private static final String URL = "https://generativelanguage.googleapis.com/v1beta/models/" + MODEL + ":generateContent";
@@ -85,12 +85,36 @@ public class RagService {
         retrievalCache.clear();
     }
 
+    // Removes another user's read access to an owned document (owner cannot remove self)
+    public void revokeUser(String docId, String ownerId, String targetUser) {
+        if (targetUser == null || targetUser.isBlank()) {
+            throw new IllegalArgumentException("Username to remove cannot be empty.");
+        }
+        String cleanTarget = targetUser.trim();
+        if (ownerId.equals(cleanTarget)) {
+            throw new IllegalArgumentException("You cannot remove yourself as owner.");
+        }
+
+        var result = mongoClient.getDatabase("rag_db").getCollection("chunks")
+                .updateMany(
+                    Filters.and(Filters.eq("source", docId), Filters.eq("ownerId", ownerId)),
+                    Updates.pull("userId", cleanTarget)
+                );
+
+        if (result.getMatchedCount() == 0) {
+            throw new ConnectionException("Document not found or you are not the owner.", 404);
+        }
+
+        retrievalCache.clear();
+    }
+
       // Lists unique documents the user owns or was allowed to view
   public List<DocumentInfo> listDocuments(String userId) {
       List<Document> pipeline = List.of(
           new Document("$match", new Document("userId", userId)),
           new Document("$group", new Document("_id", "$source")
-              .append("ownerId", new Document("$first", "$ownerId"))),
+              .append("ownerId", new Document("$first", "$ownerId"))
+              .append("userId", new Document("$first", "$userId"))),
           new Document("$sort", new Document("_id", 1))
       );
 
@@ -100,7 +124,18 @@ public class RagService {
           if (source != null) {
               String ownerId = d.getString("ownerId");
               boolean isOwner = (ownerId == null) || userId.equals(ownerId);
-              docs.add(new DocumentInfo(source, isOwner));
+              List<String> sharedWith = new ArrayList<>();
+              if (isOwner) {
+                  List<String> rawUsers = d.getList("userId", String.class);
+                  if (rawUsers != null) {
+                      for (String u : rawUsers) {
+                          if (u != null && !u.equals(userId)) {
+                              sharedWith.add(u);
+                          }
+                      }
+                  }
+              }
+              docs.add(new DocumentInfo(source, isOwner, List.copyOf(sharedWith)));
           }
       }
       return docs;

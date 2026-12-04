@@ -12,16 +12,19 @@ class RateLimitException extends RuntimeException{
 
 public class RateLimiter {
     
-    private static final int MAX_REQUEST = 10;
+    // Keep login/signup brute-force limit tight (10/min), allow 60/min for logged-in actions
+    private static final int MAX_AUTH_REQUESTS = 10;
+    private static final int MAX_USER_REQUESTS = 60;
 
     private static final long WINDOW_MS = 60_000;
 
     private static final ConcurrentHashMap<String, Deque<Long>> userRequests = new ConcurrentHashMap<>();
 
-    public static void checkLimit(String userId){
+    public static void checkLimit(String keyId){
         long now = System.currentTimeMillis();
+        int limit = keyId.startsWith("auth:") ? MAX_AUTH_REQUESTS : MAX_USER_REQUESTS;
 
-        userRequests.compute(userId, (key, timestamps) -> {
+        userRequests.compute(keyId, (key, timestamps) -> {
             if(timestamps == null){
                 timestamps = new ArrayDeque<>();
             }
@@ -30,7 +33,7 @@ public class RateLimiter {
                 timestamps.pollFirst();
             }
 
-            if(timestamps.size() >= MAX_REQUEST){
+            if(timestamps.size() >= limit){
                 throw new RateLimitException("Too many requests. Please wait a minute and try again.");
             }
 

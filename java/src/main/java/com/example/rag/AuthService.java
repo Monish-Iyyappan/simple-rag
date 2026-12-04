@@ -3,6 +3,7 @@ package com.example.rag;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.Sorts;
 import com.mongodb.client.model.Updates;
 import org.bson.Document;
 import org.springframework.stereotype.Service;
@@ -14,7 +15,9 @@ import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 
 @Service
 public class AuthService {
@@ -63,6 +66,21 @@ public class AuthService {
                 .append("used", false)
                 .append("expiresAt", System.currentTimeMillis() + INVITE_VALID_MS));
         return code;
+    }
+
+    // Lists registered usernames (excluding caller) so owners can pick who to share with
+    public List<String> listUsernames(String callerUsername) {
+        List<String> names = new ArrayList<>();
+        for (Document u : users().find(Filters.ne("username", callerUsername))
+                .projection(new Document("username", 1).append("_id", 0))
+                .sort(Sorts.ascending("username"))
+                .limit(100)) {
+            String name = u.getString("username");
+            if (name != null) {
+                names.add(name);
+            }
+        }
+        return names;
     }
 
     // First-time setup uses env INVITE_CODE; after that, requires admin token OR one-time invite code

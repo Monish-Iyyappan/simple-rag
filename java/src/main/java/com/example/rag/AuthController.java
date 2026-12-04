@@ -2,11 +2,13 @@ package com.example.rag;
 
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -41,6 +43,13 @@ public class AuthController{
         String callerUsername = (String) httpRequest.getAttribute("userId");
         String code = authService.createInvite(callerUsername);
         return Map.of("inviteCode", code);
+    }
+
+    // Lists registered usernames (excluding caller) for document sharing suggestions
+    @GetMapping("/users")
+    public List<String> listUsers(HttpServletRequest httpRequest) {
+        String callerUsername = (String) httpRequest.getAttribute("userId");
+        return authService.listUsernames(callerUsername);
     }
 
     @ExceptionHandler(IllegalArgumentException.class)

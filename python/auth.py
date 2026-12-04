@@ -40,7 +40,9 @@ def connect_db(mongo_uri: str):
 
 class RateLimiter:
 
-    MAX_REQUESTS = 10
+    # Keep login/signup brute-force limit tight (10/min), allow 60/min for logged-in actions
+    MAX_AUTH_REQUESTS = 10
+    MAX_USER_REQUESTS = 60
     WINDOW_SECONDS = 60.0
 
     def __init__(self):
@@ -49,11 +51,12 @@ class RateLimiter:
 
     def check_limit(self, key: str):
         now = time.time()
+        limit = self.MAX_AUTH_REQUESTS if key.startswith("auth:") else self.MAX_USER_REQUESTS
         with self._lock:
             timestamps = self._requests.setdefault(key, deque())
             while timestamps and (now - timestamps[0] > self.WINDOW_SECONDS):
                 timestamps.popleft()
-            if len(timestamps) >= self.MAX_REQUESTS:
+            if len(timestamps) >= limit:
                 raise AppError("Too many requests. Please wait a minute and try again.", 429)
             timestamps.append(now)
 
@@ -88,6 +91,15 @@ class AuthService:
             "expiresAt": expires_ms,
         })
         return code
+
+    def list_usernames(self, caller_username: str) -> list[str]:
+        """Lists registered usernames (excluding caller) for document sharing suggestions."""
+        cursor = (
+            self.users.find({"username": {"$ne": caller_username}}, {"username": 1, "_id": 0})
+            .sort("username", 1)
+            .limit(100)
+        )
+        return [u["username"] for u in cursor if u.get("username")]
 
     def register(self, username: str, password: str, supplied_invite_code: str | None, auth_header: str | None) -> str:
         has_admin = self.users.count_documents({"role": "admin"}) > 0

@@ -189,11 +189,34 @@ def allow_user(db, doc_id: str, owner_id: str, target_user: str):
 
     retrieval_cache.clear()
 
+
+def revoke_user(db, doc_id: str, owner_id: str, target_user: str):
+    """Removes another user's read access to an owned document (owner cannot remove self)."""
+    if not target_user or not target_user.strip():
+        raise AppError("Username to remove cannot be empty.", 400)
+    clean_target = target_user.strip()
+    if clean_target == owner_id:
+        raise AppError("You cannot remove yourself as owner.", 400)
+
+    result = db["chunks"].update_many(
+        {"source": doc_id, "ownerId": owner_id},
+        {"$pull": {"userId": clean_target}},
+    )
+    if result.matched_count == 0:
+        raise AppError("Document not found or you are not the owner.", 404)
+
+    retrieval_cache.clear()
+
+
 def list_documents(db, user_id: str) -> list[dict]:
-    """Lists unique document filenames visible to user_id."""
+    """Lists unique document filenames visible to user_id, plus sharedWith for owners."""
     pipeline = [
         {"$match": {"userId": user_id}},
-        {"$group": {"_id": "$source", "ownerId": {"$first": "$ownerId"}}},
+        {"$group": {
+            "_id": "$source",
+            "ownerId": {"$first": "$ownerId"},
+            "userId": {"$first": "$userId"},
+        }},
         {"$sort": {"_id": 1}},
     ]
     docs = []
@@ -202,7 +225,12 @@ def list_documents(db, user_id: str) -> list[dict]:
         if source:
             owner_id = d.get("ownerId")
             is_owner = (owner_id is None) or (owner_id == user_id)
-            docs.append({"source": source, "isOwner": is_owner})
+            shared_with = (
+                [u for u in (d.get("userId") or []) if u and u != user_id]
+                if is_owner
+                else []
+            )
+            docs.append({"source": source, "isOwner": is_owner, "sharedWith": shared_with})
     return docs
 
 def ingest_text(db, source: str, text: str, user_id: str, key: str) -> int:
