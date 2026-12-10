@@ -3,12 +3,24 @@ import './App.css'
 import { Login } from './Login'
 import { ApiError, apiFetch, clearToken, getRole, getToken } from './api'
 
-// Match backend 5MB upload size limit
+// Match backend 5MB document limit and 2MB image limit
 const MAX_FILE_BYTES = 5 * 1024 * 1024
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024
+
+type SourceItem = {
+  type?: string
+  text: string
+  source?: string
+  mimeType?: string | null
+  imageData?: string | null
+}
+
+// Supports both Java multimodal objects and Python plain-string sources
+type SourceEntry = string | SourceItem
 
 type AskResponse = {
   answer: string
-  sources: string[]
+  sources: SourceEntry[]
 }
 
 type InviteResponse = {
@@ -31,9 +43,10 @@ function App() {
   const [isAdmin, setIsAdmin] = useState(() => getRole() === 'admin')
   const [sessionMessage, setSessionMessage] = useState('')
   const [question, setQuestion] = useState('')
+  const [queryImage, setQueryImage] = useState<File | null>(null)
   const [mode, setMode] = useState<'vector' | 'hybrid'>('vector')
   const [answer, setAnswer] = useState('')
-  const [sources, setSources] = useState<string[]>([])
+  const [sources, setSources] = useState<SourceEntry[]>([])
   const [selectedFiles, setSelectedFiles] = useState<File[]>([])
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState('')
@@ -59,6 +72,7 @@ function App() {
   const [error, setError] = useState('')
   const [retryTarget, setRetryTarget] = useState<'ask' | 'upload' | 'docs' | ''>('')
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const queryImageInputRef = useRef<HTMLInputElement>(null)
   const shareDialogRef = useRef<HTMLDialogElement>(null)
   const shareTitleId = useId()
 
@@ -70,6 +84,10 @@ function App() {
     setIsAdmin(false)
     setSessionMessage(notice)
     setQuestion('')
+    setQueryImage(null)
+    if (queryImageInputRef.current) {
+      queryImageInputRef.current.value = ''
+    }
     setMode('vector')
     setAnswer('')
     setSources([])
@@ -151,24 +169,56 @@ function App() {
     }
   }, [loggedIn])
 
-  // Send the question through apiFetch (automatically attaches Bearer token)
+  // Send a text question (/api/ask) or image query (/api/ask-image on Java)
   async function ask() {
-    if (!question.trim()) return
-    setLoading(true)
+    if (!question.trim() && !queryImage) return
     setError('')
     setRetryTarget('')
+
+    if (queryImage) {
+      const lower = queryImage.name.toLowerCase()
+      if (!lower.endsWith('.png') && !lower.endsWith('.jpg') && !lower.endsWith('.jpeg')) {
+        setError('Search image must be a .png, .jpg, or .jpeg file.')
+        return
+      }
+      if (queryImage.size === 0) {
+        setError('Search image cannot be empty.')
+        return
+      }
+      if (queryImage.size > MAX_IMAGE_BYTES) {
+        setError('Search image exceeds 2MB limit.')
+        return
+      }
+    }
+
+    setLoading(true)
     setAnswer('')
     setSources([])
 
     try {
-      const data = await apiFetch<AskResponse>(
-        '/api/ask',
-        {
-          method: 'POST',
-          body: JSON.stringify({ question, mode }),
-        },
-        handleSessionExpired
-      )
+      let data: AskResponse
+      if (queryImage) {
+        const form = new FormData()
+        form.append('image', queryImage)
+        form.append('mode', mode)
+        if (question.trim()) {
+          form.append('question', question.trim())
+        }
+        data = await apiFetch<AskResponse>(
+          '/api/ask-image',
+          { method: 'POST', body: form },
+          handleSessionExpired
+        )
+      } else {
+        data = await apiFetch<AskResponse>(
+          '/api/ask',
+          {
+            method: 'POST',
+            body: JSON.stringify({ question, mode }),
+          },
+          handleSessionExpired
+        )
+      }
       setAnswer(data.answer)
       setSources(data.sources)
     } catch (e) {
@@ -192,7 +242,7 @@ function App() {
     setDocMessage('')
 
     if (selectedFiles.length === 0) {
-      setError('Please choose at least one .txt, .md, or .pdf file first.')
+      setError('Please choose at least one .txt, .md, .pdf, .png, .jpg, or .jpeg file first.')
       return
     }
 
@@ -208,8 +258,9 @@ function App() {
         setUploadProgress(`Uploading ${i + 1} of ${selectedFiles.length}: ${file.name}...`)
 
         const lowerName = file.name.toLowerCase()
-        if (!lowerName.endsWith('.txt') && !lowerName.endsWith('.md') && !lowerName.endsWith('.pdf')) {
-          failedMessages.push(`${file.name}: Only .txt, .md, and .pdf files are allowed.`)
+        const isImage = lowerName.endsWith('.png') || lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')
+        if (!lowerName.endsWith('.txt') && !lowerName.endsWith('.md') && !lowerName.endsWith('.pdf') && !isImage) {
+          failedMessages.push(`${file.name}: Only .txt, .md, .pdf, .png, .jpg, and .jpeg files are allowed.`)
           failedFiles.push(file)
           continue
         }
@@ -218,8 +269,9 @@ function App() {
           failedFiles.push(file)
           continue
         }
-        if (file.size > MAX_FILE_BYTES) {
-          failedMessages.push(`${file.name}: File exceeds 5MB limit.`)
+        const maxAllowed = isImage ? MAX_IMAGE_BYTES : MAX_FILE_BYTES
+        if (file.size > maxAllowed) {
+          failedMessages.push(`${file.name}: File exceeds ${isImage ? '2MB' : '5MB'} limit.`)
           failedFiles.push(file)
           continue
         }
@@ -536,7 +588,7 @@ function App() {
         </div>
       )}
 
-      {/* Document upload card (.txt, .md, and .pdf up to 5MB, single or multiple files) */}
+      {/* Document upload card (.txt, .md, .pdf up to 5MB, and images up to 2MB on Java) */}
       <section className="upload-card">
         <div className="row">
           <input
@@ -544,7 +596,7 @@ function App() {
             aria-label="Upload documents"
             type="file"
             multiple
-            accept=".txt,.md,.pdf"
+            accept=".txt,.md,.pdf,.png,.jpg,.jpeg"
             onChange={(e) => {
               setSelectedFiles(Array.from(e.target.files ?? []))
               setUploadMessage('')
@@ -814,29 +866,62 @@ function App() {
         </div>
       )}
 
-      <div className="row">
-        <input
-          aria-label="Question"
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && void ask()}
-          placeholder="Type your question"
-          disabled={loading}
-        />
-        <select
-          className="mode-select"
-          aria-label="Search mode"
-          value={mode}
-          onChange={(e) => setMode(e.target.value as 'vector' | 'hybrid')}
-          disabled={loading}
-        >
-          <option value="vector">Meaning Only</option>
-          <option value="hybrid">Smart Search</option>
-        </select>
-        <button type="button" className="primary-btn" onClick={() => void ask()} disabled={loading}>
-          {loading ? 'Thinking...' : 'Ask'}
-        </button>
-      </div>
+      <section className="ask-card" aria-label="Ask a question">
+        <div className="row">
+          <input
+            aria-label="Question"
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && void ask()}
+            placeholder="Type your question"
+            disabled={loading}
+          />
+          <select
+            className="mode-select"
+            aria-label="Search mode"
+            value={mode}
+            onChange={(e) => setMode(e.target.value as 'vector' | 'hybrid')}
+            disabled={loading}
+          >
+            <option value="vector">Meaning Only</option>
+            <option value="hybrid">Smart Search</option>
+          </select>
+          <button type="button" className="primary-btn" onClick={() => void ask()} disabled={loading}>
+            {loading ? 'Thinking...' : 'Ask'}
+          </button>
+        </div>
+
+        {/* Optional picture search input for Java multimodal search */}
+        <div className="image-query-row">
+          <label htmlFor="query-image" className="image-query-label">
+            Search with image (optional):
+          </label>
+          <input
+            id="query-image"
+            ref={queryImageInputRef}
+            className="image-query-input"
+            type="file"
+            accept=".png,.jpg,.jpeg"
+            onChange={(e) => setQueryImage(e.target.files?.[0] ?? null)}
+            disabled={loading}
+          />
+          {queryImage && (
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={() => {
+                setQueryImage(null)
+                if (queryImageInputRef.current) {
+                  queryImageInputRef.current.value = ''
+                }
+              }}
+              disabled={loading}
+            >
+              Clear
+            </button>
+          )}
+        </div>
+      </section>
 
       {error && (
         <div className="error-box" role="alert">
@@ -870,11 +955,31 @@ function App() {
       {sources.length > 0 && (
         <section className="sources-box" aria-label="Sources">
           <h3 className="sources-title">Sources (Retrieved Chunks)</h3>
-          {sources.map((s, i) => (
-            <div className="source" key={i}>
-              {s}
-            </div>
-          ))}
+          {sources.map((entry, i) => {
+            if (typeof entry === 'string') {
+              return (
+                <div className="source" key={i}>
+                  {entry}
+                </div>
+              )
+            }
+            const showImage = entry.type === 'image' && entry.imageData && entry.mimeType
+            return (
+              <div className="source source-item" key={i}>
+                {showImage && (
+                  <img
+                    className="source-image"
+                    src={`data:${entry.mimeType};base64,${entry.imageData}`}
+                    alt={entry.source || 'Matched image'}
+                  />
+                )}
+                <div className="source-body">
+                  {entry.source && <div className="source-label">{entry.source}</div>}
+                  <div>{entry.text}</div>
+                </div>
+              </div>
+            )
+          })}
         </section>
       )}
     </main>

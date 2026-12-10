@@ -5,7 +5,9 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 @RestController 
 public class AskController {
@@ -20,6 +22,29 @@ public class AskController {
     public RagService.AskResponse ask(@RequestBody RagService.AskRequest request, HttpServletRequest httpRequest) throws Exception{
         String userId = (String) httpRequest.getAttribute("userId");
         return rag.ask(request.question(), request.mode(), userId);
+    }
+
+    // Search using an uploaded picture (plus optional typed question and mode)
+    @PostMapping("/ask-image")
+    public RagService.AskResponse askWithImage(
+            @RequestParam("image") MultipartFile image,
+            @RequestParam(value = "question", required = false) String question,
+            @RequestParam(value = "mode", defaultValue = "vector") String mode,
+            HttpServletRequest httpRequest) throws Exception {
+        if (image.isEmpty()) {
+            throw new IllegalArgumentException("Image cannot be empty.");
+        }
+        if (image.getSize() > 2 * 1024 * 1024) {
+            throw new IllegalArgumentException("Image exceeds 2MB limit.");
+        }
+        byte[] bytes = image.getBytes();
+        String mimeType = IngestController.detectImageMime(bytes);
+        if (mimeType == null) {
+            throw new IllegalArgumentException("Invalid PNG or JPEG image.");
+        }
+
+        String userId = (String) httpRequest.getAttribute("userId");
+        return rag.askWithImage(bytes, mimeType, question, mode, userId);
     }
 
     //handles bad question request

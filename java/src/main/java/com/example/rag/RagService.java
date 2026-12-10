@@ -14,18 +14,24 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import com.mongodb.client.model.Sorts;
+import java.util.Comparator;
+import java.util.regex.Pattern;
+
 @Service
 public class RagService {
     
     // Request record with question and optional mode ("vector" or "hybrid")
     public record AskRequest(String question, String mode) {}
-    public record AskResponse(String answer, List<String> sources) {}
+    public record SourceItem(String type, String text, String source, String mimeType, String imageData) {}
+    public record AskResponse(String answer, List<SourceItem> sources) {}
     public record DocumentInfo(String source, boolean isOwner, List<String> sharedWith) {}
 
     private static final String MODEL = "gemini-3.5-flash-lite";
@@ -38,7 +44,7 @@ public class RagService {
     private final String apiKey;
 
     private final LruCache<String, List<Double>> embeddingCache = new LruCache<>(500,0);
-    private final LruCache<String, List<String>> retrievalCache = new LruCache<>(200, 5 * 60_000L);
+    private final LruCache<String, List<SourceItem>> retrievalCache = new LruCache<>(200, 5 * 60_000L);
 
     public RagService(MongoClient mongoClient, ServerConfig config) {
         this.mongoClient = mongoClient;
@@ -152,7 +158,10 @@ public class RagService {
                 .append("filter", new Document("userId", userId))),
             new Document("$project", new Document("text", 1)
                 .append("source", 1)
-                .append("chunkIndex", 1))
+                .append("chunkIndex", 1)
+                .append("type", 1)
+                .append("mimeType", 1)
+                .append("imageData", 1))
         );
 
         List<Document> results = new ArrayList<>();
@@ -174,7 +183,10 @@ public class RagService {
             new Document("$limit", limit),
             new Document("$project", new Document("text", 1)
                 .append("source", 1)
-                .append("chunkIndex", 1))
+                .append("chunkIndex", 1)
+                .append("type", 1)
+                .append("mimeType", 1)
+                .append("imageData", 1))
         );
 
         List<Document> results = new ArrayList<>();
@@ -245,49 +257,8 @@ public class RagService {
                 .trim();
     }
 
-    // Answers question using per-request credentials
-    public AskResponse ask(String question, String mode, String userId) throws Exception {
-        PromptGuard.validateQuestion(question);
-
-        String searchMode = (mode != null && !mode.isBlank()) ? mode.toLowerCase() : "vector";
-
-        String cacheKey = userId + "|" + searchMode + "|" + normalizeCacheQuestion(question);
-        List<String> sources = retrievalCache.get(cacheKey);
-
-        if (sources == null) {
-            List<Double> queryVector = getEmbedding(question);
-            List<Document> hits = "hybrid".equals(searchMode)
-                    ? hybridSearch(mongoClient, queryVector, question, 3, userId)
-                    : vectorSearch(mongoClient, queryVector, 3, userId);
-
-            List<String> found = new ArrayList<>();
-            for (Document d : hits) {
-                found.add(d.getString("text"));
-            }
-            sources = List.copyOf(found);
-
-            if (!sources.isEmpty()) {
-                retrievalCache.put(cacheKey, sources);
-            }
-            System.out.println("Cache MISS (" + searchMode + ") for user " + userId + ", calling Gemini now");
-        } else {
-            System.out.println("Cache HIT (" + searchMode + ") for user " + userId + ", skipped embed + DB");
-        }
-
-        StringBuilder context = new StringBuilder();
-        for (String text : sources) {
-            context.append("- ").append(PromptGuard.sanitizeContext(text)).append("\n");
-        }
-
-        System.out.println("Search done (" + searchMode + ") for user " + userId + ", calling Gemini now");
-
-        String userPrompt = PromptGuard.builderContent(context.toString(), question);
-
-        String body = mapper.writeValueAsString(Map.of(
-            "system_instruction", Map.of("parts", List.of(Map.of("text", PromptGuard.getSystemInstruction()))),
-            "contents", List.of(Map.of("parts", List.of(Map.of("text", userPrompt))))
-        ));
-
+    // Shared helper to send a generateContent request to Gemini with 429/503 retries
+    private String callGemini(String body) throws Exception {
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(URL))
                 .timeout(Duration.ofSeconds(45))
@@ -296,56 +267,220 @@ public class RagService {
                 .POST(HttpRequest.BodyPublishers.ofString(body))
                 .build();
 
-        long t0 = System.currentTimeMillis();
-
         HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
         for (int attempt = 1; attempt <= 3 && (response.statusCode() == 503 || response.statusCode() == 429); attempt++) {
-            System.out.println("Gemini busy (" + response.statusCode() + "), retry " + attempt);
             Thread.sleep(attempt * 5000L);
             response = http.send(request, HttpResponse.BodyHandlers.ofString());
         }
-        System.out.println("Gemini finished: status " + response.statusCode() + " after " + (System.currentTimeMillis() - t0) + " ms");
 
-        // Check for rejected API key
         if (response.statusCode() == 400 || response.statusCode() == 401 || response.statusCode() == 403) {
-            System.err.println("Error: API_KEY_REJECTED");
             throw new ConnectionException("API_KEY_REJECTED", 400);
         }
-
         if (response.statusCode() != 200) {
             throw new RuntimeException("Gemini error " + response.statusCode() + ": " + response.body());
         }
 
-        String rawAnswer = mapper.readTree(response.body())
+        return mapper.readTree(response.body())
                 .path("candidates").path(0).path("content").path("parts").path(0).path("text").asText();
+    }
 
-        String answer = PromptGuard.sanitizeAnswer(rawAnswer);
+    // Sends an image to Gemini and returns a searchable text description
+    public String describeImage(byte[] imageBytes, String mimeType, String prompt) throws Exception {
+        String base64 = Base64.getEncoder().encodeToString(imageBytes);
+        String body = mapper.writeValueAsString(Map.of(
+            "contents", List.of(Map.of("parts", List.of(
+                Map.of("text", prompt),
+                Map.of("inlineData", Map.of("mimeType", mimeType, "data", base64))
+            )))
+        ));
+        return callGemini(body).trim();
+    }
 
+    // Normal text search endpoint (existing /ask)
+    public AskResponse ask(String question, String mode, String userId) throws Exception {
+        PromptGuard.validateQuestion(question);
+        return runRagSearch(question, question, mode, userId);
+    }
+
+    // Image search: Gemini describes the query image first, then runs normal vector or hybrid search
+    public AskResponse askWithImage(byte[] imageBytes, String mimeType, String question, String mode, String userId) throws Exception {
+        String cleanQuestion = (question != null) ? question.trim() : "";
+        if (!cleanQuestion.isEmpty()) {
+            PromptGuard.validateQuestion(cleanQuestion);
+        }
+
+        String imageDesc = describeImage(
+                imageBytes,
+                mimeType,
+                "Describe what is shown in this picture concisely with key terms, labels, and objects for search."
+        );
+        String searchQuery = cleanQuestion.isEmpty() ? imageDesc : cleanQuestion + " " + imageDesc;
+        String finalPromptQuestion = cleanQuestion.isEmpty()
+                ? "Using the documents, explain what matches this picture: " + imageDesc
+                : cleanQuestion;
+
+        return runRagSearch(searchQuery, finalPromptQuestion, mode, userId);
+    }
+
+    private String findMentionedSource(String query, String userId) {
+        if (query == null || query.isBlank()) return null;
+        // Only inspect documents visible to this user (never expose other users' filenames)
+        List<DocumentInfo> allowedDocs = new ArrayList<>(listDocuments(userId));
+        allowedDocs.sort(Comparator.comparingInt((DocumentInfo d) -> d.source().length()).reversed());
+        for (DocumentInfo doc : allowedDocs) {
+            String name = doc.source();
+            // Pattern.quote escapes dots/symbols safely and prevents regex injection
+            String regex = "(?i)(?<![a-z0-9._-])" + Pattern.quote(name) + "(?![a-z0-9._-])";
+            if (Pattern.compile(regex).matcher(query).find()) {
+                return name;
+            }
+        }
+        return null;
+    }
+    // Ranks chunks strictly inside one allowed document without needing an Atlas index change
+    private List<Document> searchInDocument(String userId, String source, List<Double> queryVector, int limit) {
+        List<Document> candidates = new ArrayList<>();
+        for (Document d : mongoClient.getDatabase("rag_db").getCollection("chunks")
+                .find(Filters.and(Filters.eq("userId", userId), Filters.eq("source", source)))
+                .projection(new Document("text", 1)
+                        .append("source", 1)
+                        .append("chunkIndex", 1)
+                        .append("type", 1)
+                        .append("mimeType", 1)
+                        .append("imageData", 1)
+                        .append("embedding", 1))
+                .sort(Sorts.ascending("chunkIndex"))
+                .limit(200)) {
+            candidates.add(d);
+        }
+        if (candidates.size() <= limit) {
+            return candidates;
+        }
+        candidates.sort((a, b) -> Double.compare(
+                cosineSimilarity(queryVector, b.get("embedding")),
+                cosineSimilarity(queryVector, a.get("embedding"))
+        ));
+        return candidates.subList(0, limit);
+    }
+    private double cosineSimilarity(List<Double> queryVec, Object rawEmbedding) {
+        if (!(rawEmbedding instanceof List<?> list) || list.size() != queryVec.size()) return -1.0;
+        double dot = 0, normA = 0, normB = 0;
+        for (int i = 0; i < queryVec.size(); i++) {
+            if (!(list.get(i) instanceof Number num)) return -1.0;
+            double a = queryVec.get(i);
+            double b = num.doubleValue();
+            dot += a * b;
+            normA += a * a;
+            normB += b * b;
+        }
+        double denom = Math.sqrt(normA) * Math.sqrt(normB);
+        return denom == 0 ? 0.0 : dot / denom;
+    }
+
+    // Runs retrieval (with cache) + answer generation for both text and image search
+    private AskResponse runRagSearch(String searchQuery, String finalQuestion, String mode, String userId) throws Exception {
+        String searchMode = (mode != null && !mode.isBlank()) ? mode.toLowerCase() : "vector";
+        String cacheKey = userId + "|" + searchMode + "|" + normalizeCacheQuestion(searchQuery);
+        List<SourceItem> sources = retrievalCache.get(cacheKey);
+        if(sources == null){
+            List<Double> queryVector = getEmbedding(searchQuery);
+            String mentionedSource = findMentionedSource(searchQuery, userId);
+            List<Document> hits;
+            if(mentionedSource != null){
+                hits = searchInDocument(userId, mentionedSource, queryVector, 3);
+            }
+            else{
+                hits = "hybrid".equals(searchMode) ? hybridSearch(mongoClient, queryVector, searchQuery, 3, userId) : vectorSearch(mongoClient, queryVector, 3, userId);
+            }
+            List<SourceItem> found = new ArrayList<>();
+            for (Document d : hits) {
+                String type = d.getString("type") != null ? d.getString("type") : "text";
+                found.add(new SourceItem(
+                        type,
+                        d.getString("text"),
+                        d.getString("source"),
+                        d.getString("mimeType"),
+                        d.getString("imageData")
+                ));
+            }
+            sources = List.copyOf(found);
+            if (!sources.isEmpty()) {
+                retrievalCache.put(cacheKey, sources);
+            }
+        }
+
+        StringBuilder context = new StringBuilder();
+        for (SourceItem item : sources) {
+           String label = PromptGuard.sanitizeContext(item.source() != null ? item.source() : "unknown");
+           context.append("- [File:").append(label).append("] ").append(PromptGuard.sanitizeContext(item.text())).append("\n");
+        }
+
+        String userPrompt = PromptGuard.builderContent(context.toString(), finalQuestion);
+        String body = mapper.writeValueAsString(Map.of(
+            "system_instruction", Map.of("parts", List.of(Map.of("text", PromptGuard.getSystemInstruction()))),
+            "contents", List.of(Map.of("parts", List.of(Map.of("text", userPrompt))))
+        ));
+
+        String answer = PromptGuard.sanitizeAnswer(callGemini(body));
         return new AskResponse(answer, sources);
     }
 
-    // Ingests text into chunks in batches, then inserts all chunks in one MongoDB call
-    public int ingest(String source, String text, String userId) throws Exception {
-        List<String> pieces = chunker.chunk(text, 600, 100);
+    // Stores text chunks plus any extracted/uploaded images (each described by Gemini first)
+    public record ImagePayload(byte[] bytes, String mimeType) {}
 
+    public int ingest(String source, String text, String userId) throws Exception {
+        return ingestWithImages(source, text, List.of(), userId);
+    }
+
+    public int ingestWithImages(String source, String text, List<ImagePayload> images, String userId) throws Exception {
         var chunks = mongoClient.getDatabase("rag_db").getCollection("chunks");
         deleteByDocument(mongoClient, source, userId);
 
-        List<List<Double>> embeddings = getEmbeddingsBatch(pieces);
-        List<Document> docs = new ArrayList<>(pieces.size());
-        for (int i = 0; i < pieces.size(); i++) {
-            docs.add(new Document("text", pieces.get(i))
-                    .append("embedding", embeddings.get(i))
-                    .append("source", source)
-                    .append("chunkIndex", i)
-                    .append("ownerId", userId)
-                    .append("userId", List.of(userId)));
+        List<String> allTexts = new ArrayList<>();
+        List<Document> docs = new ArrayList<>();
+
+        if (text != null && !text.isBlank()) {
+            List<String> pieces = chunker.chunk(text, 600, 100);
+            for (int i = 0; i < pieces.size(); i++) {
+                allTexts.add(pieces.get(i));
+                docs.add(new Document("text", pieces.get(i))
+                        .append("type", "text")
+                        .append("source", source)
+                        .append("chunkIndex", docs.size())
+                        .append("ownerId", userId)
+                        .append("userId", List.of(userId)));
+            }
         }
+
+        for (ImagePayload img : images) {
+            String desc = describeImage(
+                    img.bytes(),
+                    img.mimeType(),
+                    "Describe this image in detail for document search. Include all visible text, labels, numbers, and concepts."
+            );
+            if (!desc.isBlank()) {
+                String searchableText = "[Image from " + source + "] " + desc;
+                allTexts.add(searchableText);
+                docs.add(new Document("text", searchableText)
+                        .append("type", "image")
+                        .append("mimeType", img.mimeType())
+                        .append("imageData", Base64.getEncoder().encodeToString(img.bytes()))
+                        .append("source", source)
+                        .append("chunkIndex", docs.size())
+                        .append("ownerId", userId)
+                        .append("userId", List.of(userId)));
+            }
+        }
+
         if (!docs.isEmpty()) {
+            List<List<Double>> embeddings = getEmbeddingsBatch(allTexts);
+            for (int i = 0; i < docs.size(); i++) {
+                docs.get(i).append("embedding", embeddings.get(i));
+            }
             chunks.insertMany(docs);
         }
 
         retrievalCache.clear();
-        return pieces.size();
+        return docs.size();
     }
 }
