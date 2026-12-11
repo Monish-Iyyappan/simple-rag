@@ -476,6 +476,9 @@ dialog.share-dialog::backdrop {
 
 /* Distinct display box for the AI answer */
 .answer-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
   padding: var(--space-2);
   border: 1px solid #93c5fd;
   border-left: 4px solid #1d4ed8;
@@ -485,7 +488,7 @@ dialog.share-dialog::backdrop {
 }
 
 .box-title {
-  margin: 0 0 var(--space-1) 0;
+  margin: 0;
   font-size: 0.85rem;
   font-weight: 700;
   text-transform: uppercase;
@@ -499,6 +502,39 @@ dialog.share-dialog::backdrop {
   line-height: 1.5;
   color: #111827;
   white-space: pre-wrap;
+}
+
+.answer-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.answer-image-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 260px;
+  margin: 0;
+  padding: var(--space-1);
+  background: #ffffff;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+}
+
+.answer-image {
+  width: 100%;
+  max-height: 200px;
+  object-fit: contain;
+  border-radius: 4px;
+}
+
+.answer-image-caption {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #1e40af;
+  overflow-wrap: anywhere;
 }
 
 /* Retrieved source chunks container */
@@ -594,4 +630,108 @@ dialog.share-dialog::backdrop {
   font-size: 0.8rem;
   font-weight: 700;
   color: #374151;
+}
+
+/* Preview grid for staged upload files and multi-image search picks */
+.staged-preview-grid {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: var(--space-1) 0 0;
+  padding: 0;
+}
+
+.staged-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 112px;
+  min-width: 0;
+  padding: var(--space-1);
+  background: #ffffff;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+}
+
+.staged-thumb,
+.staged-file-badge {
+  width: 100%;
+  height: 64px;
+  border-radius: 4px;
+  border: 1px solid #e5e7eb;
+  background: #f3f4f6;
+}
+
+.staged-thumb {
+  object-fit: cover;
+  display: block;
+}
+
+.staged-file-badge {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #1e40af;
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
+/* Keeps file extension visible while truncating long filenames cleanly */
+.staged-name {
+  display: flex;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  color: #374151;
+}
+
+.staged-name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Small visible X circle at top-right corner with 44px invisible touch area */
+.staged-remove-btn {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1;
+  color: #ffffff;
+  background: #111827;
+  border: 2px solid #ffffff;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.staged-remove-btn::after {
+  content: '';
+  position: absolute;
+  inset: -11px;
+}
+
+.staged-remove-btn:hover:not(:disabled) {
+  background: #b91c1c;
+}
+
+.staged-remove-btn:focus-visible {
+  outline: 2px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+.staged-remove-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }

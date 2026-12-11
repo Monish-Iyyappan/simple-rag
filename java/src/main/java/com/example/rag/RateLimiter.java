@@ -12,8 +12,9 @@ class RateLimitException extends RuntimeException{
 
 public class RateLimiter {
     
-    // Keep login/signup brute-force limit tight (10/min), allow 60/min for logged-in actions
+    // Keep login/signup (10/min) and image search (15/min) tighter than general actions (60/min)
     private static final int MAX_AUTH_REQUESTS = 10;
+    private static final int MAX_IMAGE_REQUESTS = 15;
     private static final int MAX_USER_REQUESTS = 60;
 
     private static final long WINDOW_MS = 60_000;
@@ -22,7 +23,11 @@ public class RateLimiter {
 
     public static void checkLimit(String keyId){
         long now = System.currentTimeMillis();
-        int limit = keyId.startsWith("auth:") ? MAX_AUTH_REQUESTS : MAX_USER_REQUESTS;
+        int limit = keyId.startsWith("auth:")
+                ? MAX_AUTH_REQUESTS
+                : keyId.startsWith("image:")
+                        ? MAX_IMAGE_REQUESTS
+                        : MAX_USER_REQUESTS;
 
         userRequests.compute(keyId, (key, timestamps) -> {
             if(timestamps == null){

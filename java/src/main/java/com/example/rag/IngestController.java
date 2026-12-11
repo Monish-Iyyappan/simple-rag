@@ -20,15 +20,22 @@ import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
 
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 
+import java.awt.Color;
+import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.Iterator;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.PDResources;
@@ -56,7 +63,10 @@ public class IngestController {
             throw new IllegalArgumentException("File exceeds 5MB limit.");
         }
         String name = file.getOriginalFilename();
-        String safeName = (name != null) ? Paths.get(name).getFileName().toString() : "";
+        String safeName = (name != null) ? Paths.get(name).getFileName().toString().trim() : "";
+        if (safeName.isBlank() || safeName.length() > 120 || safeName.contains("..")) {
+            throw new IllegalArgumentException("Invalid filename.");
+        }
         String lower = safeName.toLowerCase();
 
         boolean isImage = lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg");
@@ -76,7 +86,7 @@ public class IngestController {
             if (mimeType == null) {
                 throw new IllegalArgumentException("Invalid PNG or JPEG image.");
             }
-            images.add(new RagService.ImagePayload(bytes, mimeType));
+            images.add(new RagService.ImagePayload(stripImageMetadata(bytes, mimeType), mimeType));
         } else if (lower.endsWith(".pdf")) {
             // Verify real PDF magic header (%PDF-)
             if (bytes.length < 5 || bytes[0] != '%' || bytes[1] != 'P' || bytes[2] != 'D' || bytes[3] != 'F' || bytes[4] != '-') {
@@ -98,6 +108,9 @@ public class IngestController {
         if (text != null && text.length() > 100_000) {
             throw new IllegalArgumentException("Document text is too large (max 100,000 characters).");
         }
+        if (!images.isEmpty()) {
+            RateLimiter.checkLimit("image:" + userId);
+        }
 
         int count = rag.ingestWithImages(safeName, text, images, userId);
         return Map.of("source", safeName, "chunksStored", count, "userId", userId);
@@ -114,7 +127,54 @@ public class IngestController {
         return null;
     }
 
-    // Extracts up to maxImages meaningful images (>= 100x100) from a PDF
+    // Validates dimensions before decoding (stops decompression bombs) and re-encodes to strip EXIF metadata
+    static byte[] stripImageMetadata(byte[] bytes, String mimeType) {
+        try (ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
+            if (!readers.hasNext()) {
+                throw new IllegalArgumentException("Invalid or corrupted image file.");
+            }
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(iis, true, true);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                if (width <= 0 || height <= 0 || width > 4096 || height > 4096 || (long) width * height > 16_000_000L) {
+                    throw new IllegalArgumentException("Image dimensions are too large (max 4096x4096).");
+                }
+            } finally {
+                reader.dispose();
+            }
+
+            BufferedImage img = ImageIO.read(new ByteArrayInputStream(bytes));
+            if (img == null) {
+                throw new IllegalArgumentException("Invalid or corrupted image file.");
+            }
+            String format = "image/png".equals(mimeType) ? "png" : "jpg";
+            BufferedImage outputImg = img;
+            if ("jpg".equals(format) && img.getColorModel().hasAlpha()) {
+                outputImg = new BufferedImage(img.getWidth(), img.getHeight(), BufferedImage.TYPE_INT_RGB);
+                Graphics2D g = outputImg.createGraphics();
+                g.drawImage(img, 0, 0, Color.WHITE, null);
+                g.dispose();
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            if (!ImageIO.write(outputImg, format, out)) {
+                throw new IllegalArgumentException("Could not process image file.");
+            }
+            byte[] clean = out.toByteArray();
+            if (clean.length > 2 * 1024 * 1024) {
+                throw new IllegalArgumentException("Processed image exceeds 2MB limit.");
+            }
+            return clean;
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Invalid or corrupted image file.");
+        }
+    }
+
+    // Extracts up to maxImages meaningful images (100x100..4096x4096) from a PDF
     private List<RagService.ImagePayload> extractPdfImages(PDDocument doc, int maxImages) throws Exception {
         List<RagService.ImagePayload> list = new ArrayList<>();
         for (PDPage page : doc.getPages()) {
@@ -123,8 +183,11 @@ public class IngestController {
             for (COSName name : resources.getXObjectNames()) {
                 if (list.size() >= maxImages) return list;
                 if (resources.getXObject(name) instanceof PDImageXObject imgObj) {
+                    int w = imgObj.getWidth();
+                    int h = imgObj.getHeight();
+                    if (w < 100 || h < 100 || w > 4096 || h > 4096) continue;
                     BufferedImage bImg = imgObj.getImage();
-                    if (bImg == null || bImg.getWidth() < 100 || bImg.getHeight() < 100) continue;
+                    if (bImg == null) continue;
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
                     ImageIO.write(bImg, "png", out);
                     if (out.size() <= 2 * 1024 * 1024) {
@@ -136,11 +199,23 @@ public class IngestController {
         return list;
     }
 
-      // Lists all documents visible to the logged-in user
+    // Lists all documents visible to the logged-in user
     @GetMapping("/documents")
     public List<RagService.DocumentInfo> listDocuments(HttpServletRequest request) {
         String userId = (String) request.getAttribute("userId");
         return rag.listDocuments(userId);
+    }
+
+    // Protected endpoint to fetch an image by imageId only for authorized users
+    @GetMapping("/images/{imageId}")
+    public ResponseEntity<byte[]> getImage(@PathVariable String imageId, HttpServletRequest request) {
+        String userId = (String) request.getAttribute("userId");
+        RagService.ImagePayload img = rag.getAuthorizedImage(imageId, userId);
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(img.mimeType()))
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cache-Control", "private, no-store")
+                .body(img.bytes());
     }
 
     @DeleteMapping("/documents/{docId}")

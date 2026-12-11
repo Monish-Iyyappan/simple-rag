@@ -44,7 +44,7 @@ public class App {
             throw new ConnectionException("API_KEY_REJECTED", 400);
         }
         if (response.statusCode() != 200) {
-            throw new RuntimeException("Error " + response.statusCode() + ": " + response.body());
+            throw new RuntimeException("Gemini embed failed with HTTP " + response.statusCode());
         }
 
         JsonNode values = mapper.readTree(response.body()).path("embedding").path("values");
@@ -93,7 +93,7 @@ public class App {
                 throw new ConnectionException("API_KEY_REJECTED", 400);
             }
             if (response.statusCode() != 200) {
-                throw new RuntimeException("Error " + response.statusCode() + ": " + response.body());
+                throw new RuntimeException("Gemini batch embed failed with HTTP " + response.statusCode());
             }
 
             JsonNode embeddings = mapper.readTree(response.body()).path("embeddings");

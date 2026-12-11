@@ -3,9 +3,91 @@ import './App.css'
 import { Login } from './Login'
 import { ApiError, apiFetch, clearToken, getRole, getToken } from './api'
 
-// Match backend 5MB document limit and 2MB image limit
+// Match backend 5MB document limit, 2MB image limit, and max 3 search images
 const MAX_FILE_BYTES = 5 * 1024 * 1024
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024
+const MAX_SEARCH_IMAGES = 3
+
+function isImageFile(name: string): boolean {
+  const lower = name.toLowerCase()
+  return lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg')
+}
+
+// Append newly chosen files while skipping exact duplicates already in the list
+function mergeUniqueFiles(existing: File[], incoming: File[]): File[] {
+  const seen = new Set(existing.map((f) => `${f.name}:${f.size}:${f.lastModified}`))
+  const next = [...existing]
+  for (const file of incoming) {
+    const key = `${file.name}:${file.size}:${file.lastModified}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      next.push(file)
+    }
+  }
+  return next
+}
+
+// Reusable preview cards for staged upload files and search images with instant top-right X remove
+function StagedFilesPreview({
+  files,
+  disabled,
+  onRemove,
+}: {
+  files: File[]
+  disabled: boolean
+  onRemove: (index: number) => void
+}) {
+  const [previews, setPreviews] = useState<string[]>([])
+
+  useEffect(() => {
+    const urls = files.map((file) => (isImageFile(file.name) ? URL.createObjectURL(file) : ''))
+    setPreviews(urls)
+    return () => {
+      urls.forEach((url) => {
+        if (url) URL.revokeObjectURL(url)
+      })
+    }
+  }, [files])
+
+  if (files.length === 0) return null
+
+  return (
+    <ul className="staged-preview-grid" aria-label="Selected files">
+      {files.map((file, idx) => {
+        const previewUrl = previews[idx] || ''
+        const dotIdx = file.name.lastIndexOf('.')
+        const base = dotIdx > 0 ? file.name.slice(0, dotIdx) : file.name
+        const ext = dotIdx > 0 ? file.name.slice(dotIdx) : ''
+        const badge = ext ? ext.slice(1).toUpperCase() : 'FILE'
+
+        return (
+          <li key={`${file.name}-${file.size}-${file.lastModified}`} className="staged-card">
+            <button
+              type="button"
+              className="staged-remove-btn"
+              onClick={() => onRemove(idx)}
+              disabled={disabled}
+              aria-label={`Remove ${file.name}`}
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+            {previewUrl ? (
+              <img className="staged-thumb" src={previewUrl} alt={file.name} />
+            ) : (
+              <div className="staged-file-badge" aria-hidden="true">
+                {badge}
+              </div>
+            )}
+            <span className="staged-name" title={file.name}>
+              <span>{base}</span>
+              {ext}
+            </span>
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
 
 type SourceItem = {
   type?: string
@@ -43,7 +125,7 @@ function App() {
   const [isAdmin, setIsAdmin] = useState(() => getRole() === 'admin')
   const [sessionMessage, setSessionMessage] = useState('')
   const [question, setQuestion] = useState('')
-  const [queryImage, setQueryImage] = useState<File | null>(null)
+  const [queryImages, setQueryImages] = useState<File[]>([])
   const [mode, setMode] = useState<'vector' | 'hybrid'>('vector')
   const [answer, setAnswer] = useState('')
   const [sources, setSources] = useState<SourceEntry[]>([])
@@ -51,6 +133,8 @@ function App() {
   const [uploading, setUploading] = useState(false)
   const [uploadProgress, setUploadProgress] = useState('')
   const [uploadMessage, setUploadMessage] = useState('')
+  const [uploadError, setUploadError] = useState('')
+  const [uploadRetry, setUploadRetry] = useState(false)
   const [documents, setDocuments] = useState<DocumentInfo[]>([])
   const [loadingDocs, setLoadingDocs] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState('')
@@ -70,7 +154,7 @@ function App() {
   const [inviting, setInviting] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [retryTarget, setRetryTarget] = useState<'ask' | 'upload' | 'docs' | ''>('')
+  const [retryTarget, setRetryTarget] = useState<'ask' | 'docs' | ''>('')
   const fileInputRef = useRef<HTMLInputElement>(null)
   const queryImageInputRef = useRef<HTMLInputElement>(null)
   const shareDialogRef = useRef<HTMLDialogElement>(null)
@@ -84,7 +168,7 @@ function App() {
     setIsAdmin(false)
     setSessionMessage(notice)
     setQuestion('')
-    setQueryImage(null)
+    setQueryImages([])
     if (queryImageInputRef.current) {
       queryImageInputRef.current.value = ''
     }
@@ -94,6 +178,8 @@ function App() {
     setSelectedFiles([])
     setUploadProgress('')
     setUploadMessage('')
+    setUploadError('')
+    setUploadRetry(false)
     setDocuments([])
     setLoadingDocs(false)
     setConfirmDelete('')
@@ -169,26 +255,36 @@ function App() {
     }
   }, [loggedIn])
 
-  // Send a text question (/api/ask) or image query (/api/ask-image on Java)
+  // Send a text question (/api/ask) or 1-3 search images (/api/ask-image on Java)
   async function ask() {
-    if (!question.trim() && !queryImage) return
+    if (!question.trim() && queryImages.length === 0) return
     setError('')
     setRetryTarget('')
 
-    if (queryImage) {
-      const lower = queryImage.name.toLowerCase()
-      if (!lower.endsWith('.png') && !lower.endsWith('.jpg') && !lower.endsWith('.jpeg')) {
-        setError('Search image must be a .png, .jpg, or .jpeg file.')
+    if (queryImages.length > MAX_SEARCH_IMAGES) {
+      setError(`You can search with up to ${MAX_SEARCH_IMAGES} images at once.`)
+      return
+    }
+
+    let totalImageBytes = 0
+    for (const img of queryImages) {
+      if (!isImageFile(img.name)) {
+        setError(`${img.name}: Search image must be a .png, .jpg, or .jpeg file.`)
         return
       }
-      if (queryImage.size === 0) {
-        setError('Search image cannot be empty.')
+      if (img.size === 0) {
+        setError(`${img.name}: Search image cannot be empty.`)
         return
       }
-      if (queryImage.size > MAX_IMAGE_BYTES) {
-        setError('Search image exceeds 2MB limit.')
+      if (img.size > MAX_IMAGE_BYTES) {
+        setError(`${img.name}: Search image exceeds 2MB limit.`)
         return
       }
+      totalImageBytes += img.size
+    }
+    if (totalImageBytes > MAX_FILE_BYTES) {
+      setError('Selected search images exceed the 5MB total request limit.')
+      return
     }
 
     setLoading(true)
@@ -197,9 +293,11 @@ function App() {
 
     try {
       let data: AskResponse
-      if (queryImage) {
+      if (queryImages.length > 0) {
         const form = new FormData()
-        form.append('image', queryImage)
+        for (const img of queryImages) {
+          form.append('images', img)
+        }
         form.append('mode', mode)
         if (question.trim()) {
           form.append('question', question.trim())
@@ -234,19 +332,27 @@ function App() {
     }
   }
 
+  // Returns staged filenames that already match a stored document name
+  function findDuplicateNames(files: File[], docs: DocumentInfo[]): string[] {
+    const existing = new Set(docs.map((doc) => doc.source.trim()))
+    return files.filter((file) => existing.has(file.name.trim())).map((file) => file.name)
+  }
+
   // Validate and upload one or more selected files sequentially to /api/ingest
   async function uploadFiles() {
-    setError('')
-    setRetryTarget('')
+    setUploadError('')
+    setUploadRetry(false)
     setUploadMessage('')
     setDocMessage('')
 
     if (selectedFiles.length === 0) {
-      setError('Please choose at least one .txt, .md, .pdf, .png, .jpg, or .jpeg file first.')
+      setUploadError('Please choose at least one .txt, .md, .pdf, .png, .jpg, or .jpeg file first.')
       return
     }
 
     setUploading(true)
+    // Track already-stored document names to skip duplicate uploads before calling the backend
+    const existingNames = new Set(documents.map((doc) => doc.source.trim()))
     const uploadedNames: string[] = []
     const failedMessages: string[] = []
     const failedFiles: File[] = []
@@ -256,6 +362,12 @@ function App() {
       for (let i = 0; i < selectedFiles.length; i++) {
         const file = selectedFiles[i]
         setUploadProgress(`Uploading ${i + 1} of ${selectedFiles.length}: ${file.name}...`)
+
+        if (existingNames.has(file.name.trim())) {
+          failedMessages.push(`${file.name}: Already uploaded. Delete it first to replace.`)
+          failedFiles.push(file)
+          continue
+        }
 
         const lowerName = file.name.toLowerCase()
         const isImage = lowerName.endsWith('.png') || lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')
@@ -286,6 +398,7 @@ function App() {
             handleSessionExpired
           )
           uploadedNames.push(data.source)
+          existingNames.add(data.source.trim())
         } catch (e) {
           // Stop queue immediately if token expired and user was logged out
           if (!getToken()) {
@@ -313,8 +426,8 @@ function App() {
 
       if (failedMessages.length > 0) {
         setSelectedFiles(failedFiles)
-        setError(failedMessages.join(' | '))
-        setRetryTarget(sawServerError ? 'upload' : '')
+        setUploadError(failedMessages.join(' | '))
+        setUploadRetry(sawServerError)
       } else {
         setSelectedFiles([])
         if (fileInputRef.current) {
@@ -332,6 +445,8 @@ function App() {
     setDeletingDoc(docId)
     setDocMessage('')
     setUploadMessage('')
+    setUploadError('')
+    setUploadRetry(false)
     setError('')
     setRetryTarget('')
 
@@ -554,6 +669,13 @@ function App() {
   const matchingUsers = availableUsers
     .filter((user) => user.toLowerCase().includes(shareUsername.trim().toLowerCase()))
     .slice(0, 8)
+  const answerImages = sources.filter(
+    (entry): entry is SourceItem =>
+      typeof entry !== 'string' &&
+      entry.type === 'image' &&
+      Boolean(entry.imageData) &&
+      Boolean(entry.mimeType)
+  )
 
   return (
     <main className="app">
@@ -598,8 +720,20 @@ function App() {
             multiple
             accept=".txt,.md,.pdf,.png,.jpg,.jpeg"
             onChange={(e) => {
-              setSelectedFiles(Array.from(e.target.files ?? []))
+              const picked = Array.from(e.target.files ?? [])
+              if (picked.length > 0) {
+                const nextFiles = mergeUniqueFiles(selectedFiles, picked)
+                setSelectedFiles(nextFiles)
+                const dupes = findDuplicateNames(nextFiles, documents)
+                setUploadRetry(false)
+                setUploadError(
+                  dupes.length > 0
+                    ? `${dupes.join(', ')}: Already uploaded. Delete it first to replace.`
+                    : ''
+                )
+              }
               setUploadMessage('')
+              e.target.value = ''
             }}
             disabled={uploading}
           />
@@ -616,6 +750,21 @@ function App() {
                 : 'Upload'}
           </button>
         </div>
+        <StagedFilesPreview
+          files={selectedFiles}
+          disabled={uploading}
+          onRemove={(idx) => {
+            const nextFiles = selectedFiles.filter((_, i) => i !== idx)
+            setSelectedFiles(nextFiles)
+            const dupes = findDuplicateNames(nextFiles, documents)
+            setUploadRetry(false)
+            setUploadError(
+              dupes.length > 0
+                ? `${dupes.join(', ')}: Already uploaded. Delete it first to replace.`
+                : ''
+            )
+          }}
+        />
         {uploadProgress && (
           <p className="muted-text" role="status">
             {uploadProgress}
@@ -626,6 +775,18 @@ function App() {
       {uploadMessage && (
         <div className="success-box" role="status">
           <span>{uploadMessage}</span>
+        </div>
+      )}
+
+      {uploadError && (
+        <div className="error-box" role="alert">
+          <span aria-hidden="true">⚠</span>
+          <span>{uploadError}</span>
+          {uploadRetry && (
+            <button type="button" className="retry-btn" onClick={() => void uploadFiles()}>
+              Try again
+            </button>
+          )}
         </div>
       )}
 
@@ -891,36 +1052,42 @@ function App() {
           </button>
         </div>
 
-        {/* Optional picture search input for Java multimodal search */}
+        {/* Optional multi-picture search input (up to 3 images for Java multimodal search) */}
         <div className="image-query-row">
           <label htmlFor="query-image" className="image-query-label">
-            Search with image (optional):
+            Search with images (optional, up to {MAX_SEARCH_IMAGES}):
           </label>
           <input
             id="query-image"
             ref={queryImageInputRef}
             className="image-query-input"
             type="file"
+            multiple
             accept=".png,.jpg,.jpeg"
-            onChange={(e) => setQueryImage(e.target.files?.[0] ?? null)}
-            disabled={loading}
-          />
-          {queryImage && (
-            <button
-              type="button"
-              className="secondary-btn"
-              onClick={() => {
-                setQueryImage(null)
-                if (queryImageInputRef.current) {
-                  queryImageInputRef.current.value = ''
+            onChange={(e) => {
+              const picked = Array.from(e.target.files ?? [])
+              if (picked.length > 0) {
+                const merged = mergeUniqueFiles(queryImages, picked)
+                if (merged.length > MAX_SEARCH_IMAGES) {
+                  setError(`You can search with up to ${MAX_SEARCH_IMAGES} images at once. Extra images were skipped.`)
+                  setQueryImages(merged.slice(0, MAX_SEARCH_IMAGES))
+                } else {
+                  setError('')
+                  setQueryImages(merged)
                 }
-              }}
-              disabled={loading}
-            >
-              Clear
-            </button>
-          )}
+              }
+              e.target.value = ''
+            }}
+            disabled={loading || queryImages.length >= MAX_SEARCH_IMAGES}
+          />
         </div>
+        <StagedFilesPreview
+          files={queryImages}
+          disabled={loading}
+          onRemove={(idx) => {
+            setQueryImages((prev) => prev.filter((_, i) => i !== idx))
+          }}
+        />
       </section>
 
       {error && (
@@ -932,11 +1099,7 @@ function App() {
               type="button"
               className="retry-btn"
               onClick={() =>
-                void (retryTarget === 'upload'
-                  ? uploadFiles()
-                  : retryTarget === 'docs'
-                    ? loadDocuments()
-                    : ask())
+                void (retryTarget === 'docs' ? loadDocuments() : ask())
               }
             >
               Try again
@@ -949,6 +1112,22 @@ function App() {
         <section className="answer-box" aria-label="Answer">
           <h2 className="box-title">Answer</h2>
           <p className="answer">{answer}</p>
+          {answerImages.length > 0 && !answer.toLowerCase().startsWith("i don't know") && (
+            <div className="answer-images">
+              {answerImages.map((img, i) => (
+                <figure className="answer-image-card" key={i}>
+                  <img
+                    className="answer-image"
+                    src={`data:${img.mimeType};base64,${img.imageData}`}
+                    alt={img.source || 'Matched image'}
+                  />
+                  {img.source && (
+                    <figcaption className="answer-image-caption">{img.source}</figcaption>
+                  )}
+                </figure>
+              ))}
+            </div>
+          )}
         </section>
       )}
 

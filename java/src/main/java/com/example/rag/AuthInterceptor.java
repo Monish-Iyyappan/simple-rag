@@ -34,6 +34,9 @@ public class AuthInterceptor implements HandlerInterceptor{
 
             String userId = authService.verifyAuthHeader(request.getHeader("Authorization"));
             RateLimiter.checkLimit(userId);
+            if ("/ask-image".equals(path)) {
+                RateLimiter.checkLimit("image:" + userId);
+            }
             request.setAttribute("userId", userId);
             return true;
         } catch(ConnectionException e){

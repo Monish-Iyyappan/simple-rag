@@ -235,6 +235,10 @@ def list_documents(db, user_id: str) -> list[dict]:
 
 def ingest_text(db, source: str, text: str, user_id: str, key: str) -> int:
     chunks = db["chunks"]
+
+    if chunks.find_one({"source" : source, "userId" : user_id}, {"_id": 1}):
+        raise AppError("File already uploaded. Delete it first to replace.", 409)
+    
     pieces = chunk(text)
     delete_by_document(chunks, source, user_id)
 
