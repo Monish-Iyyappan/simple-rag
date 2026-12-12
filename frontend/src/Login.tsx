@@ -1,5 +1,10 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
+import { motion, AnimatePresence, useReducedMotion } from 'motion/react'
+import { CheckCircle2, Loader2 } from 'lucide-react'
 import { ApiError, apiFetch, saveRole, saveToken } from './api'
+import { BottomAlert } from './components/BottomAlert'
+import { BrandLogo } from './components/BrandLogo'
+import { cn } from './lib/utils'
 
 type LoginProps = {
   onLogin: () => void
@@ -9,6 +14,23 @@ type LoginProps = {
 type LoginResponse = {
   token: string
   role: string
+}
+
+// Gentle side-to-side shake using Web Animations API without remounting or losing focus
+function shakeField(el: HTMLElement | null) {
+  el?.animate?.(
+    [
+      { transform: 'translateX(0)' },
+      { transform: 'translateX(-8px)' },
+      { transform: 'translateX(8px)' },
+      { transform: 'translateX(-6px)' },
+      { transform: 'translateX(6px)' },
+      { transform: 'translateX(-3px)' },
+      { transform: 'translateX(3px)' },
+      { transform: 'translateX(0)' },
+    ],
+    { duration: 360, easing: 'ease-in-out' }
+  )
 }
 
 export function Login({ onLogin, sessionMessage = '' }: LoginProps) {
@@ -21,6 +43,23 @@ export function Login({ onLogin, sessionMessage = '' }: LoginProps) {
   const [error, setError] = useState(sessionMessage)
   const [success, setSuccess] = useState('')
   const [canRetry, setCanRetry] = useState(false)
+  const [badFields, setBadFields] = useState<{
+    username?: boolean
+    password?: boolean
+    inviteCode?: boolean
+  }>({})
+  const usernameFieldRef = useRef<HTMLDivElement>(null)
+  const passwordFieldRef = useRef<HTMLDivElement>(null)
+  const inviteFieldRef = useRef<HTMLDivElement>(null)
+  const reduceMotion = useReducedMotion()
+
+  function triggerShake(fields: { username?: boolean; password?: boolean; inviteCode?: boolean }) {
+    setBadFields(fields)
+    if (reduceMotion) return
+    if (fields.username) shakeField(usernameFieldRef.current)
+    if (fields.password) shakeField(passwordFieldRef.current)
+    if (fields.inviteCode) shakeField(inviteFieldRef.current)
+  }
 
   // Switch between Login and Sign up modes cleanly
   function toggleMode() {
@@ -28,6 +67,7 @@ export function Login({ onLogin, sessionMessage = '' }: LoginProps) {
     setError('')
     setSuccess('')
     setCanRetry(false)
+    setBadFields({})
     setPassword('')
     setInviteCode('')
   }
@@ -40,11 +80,13 @@ export function Login({ onLogin, sessionMessage = '' }: LoginProps) {
     if (!cleanUser || !password) {
       setError('Please enter both your username and password.')
       setCanRetry(false)
+      triggerShake({ username: !cleanUser, password: !password })
       return
     }
     if (isSignUp && !cleanInvite) {
       setError('Please enter your invite code.')
       setCanRetry(false)
+      triggerShake({ inviteCode: true })
       return
     }
 
@@ -52,6 +94,7 @@ export function Login({ onLogin, sessionMessage = '' }: LoginProps) {
     setError('')
     setSuccess('')
     setCanRetry(false)
+    setBadFields({})
 
     try {
       if (isSignUp) {
@@ -84,6 +127,14 @@ export function Login({ onLogin, sessionMessage = '' }: LoginProps) {
       if (e instanceof ApiError) {
         setError(e.message)
         setCanRetry(e.isServerError)
+        if (!e.isServerError) {
+          // On 401 or validation errors, shake both username & password without revealing which failed
+          triggerShake(
+            isSignUp
+              ? { username: true, password: true, inviteCode: true }
+              : { username: true, password: true }
+          )
+        }
       } else {
         setError('Something went wrong on our side. Please try again.')
         setCanRetry(true)
@@ -100,88 +151,162 @@ export function Login({ onLogin, sessionMessage = '' }: LoginProps) {
   }
 
   return (
-    <section className="login-card">
-      <h1>Simple RAG</h1>
-      <p className="subtitle">
-        {isSignUp ? 'Sign up with your invite code' : 'Log in to search your documents'}
-      </p>
-
-      <form onSubmit={handleSubmit} className="login-form">
-        <div className="field">
-          <label htmlFor="username">Username</label>
-          <input
-            id="username"
-            type="text"
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            autoComplete="username"
-            placeholder="Enter your username"
-            disabled={loading}
-          />
-        </div>
-
-        <div className="field">
-          <label htmlFor="password">Password</label>
-          <input
-            id="password"
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete={isSignUp ? 'new-password' : 'current-password'}
-            placeholder={isSignUp ? 'At least 8 characters' : 'Enter your password'}
-            disabled={loading}
-          />
-        </div>
-
-        {/* Invite code input only shown in Sign up mode */}
-        {isSignUp && (
-          <div className="field">
-            <label htmlFor="inviteCode">Invite code</label>
-            <input
-              id="inviteCode"
-              type="text"
-              value={inviteCode}
-              onChange={(e) => setInviteCode(e.target.value)}
-              placeholder="Paste your one-time invite code"
-              disabled={loading}
+    <>
+      <div className="flex min-h-[calc(100vh-4rem)] items-center justify-center">
+        <motion.section
+          initial={reduceMotion ? false : { opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.24 }}
+          className="w-full max-w-[420px] rounded-2xl border border-[#E2DFD7] bg-[#F1EFEA] p-6 shadow-xs"
+        >
+          <div className="mb-6">
+            <BrandLogo
+              size="md"
+              subtitle={isSignUp ? 'Sign up with your invite code' : 'Log in to search your documents'}
             />
           </div>
-        )}
 
-        {/* Success banner shown right after account creation */}
-        {success && (
-          <div className="success-box" role="status">
-            <span>{success}</span>
-          </div>
-        )}
+          <form
+            onSubmit={handleSubmit}
+            className="flex flex-col gap-4 rounded-xl border border-[#E2DFD7] bg-white p-5"
+          >
+            <div ref={usernameFieldRef} className="flex flex-col gap-1.5">
+              <label htmlFor="username" className="text-sm font-semibold text-[#1C1917]">
+                Username
+              </label>
+              <input
+                id="username"
+                type="text"
+                value={username}
+                onChange={(e) => {
+                  setUsername(e.target.value)
+                  if (badFields.username) setBadFields((prev) => ({ ...prev, username: false }))
+                }}
+                autoComplete="username"
+                placeholder="Enter your username"
+                disabled={loading}
+                aria-invalid={Boolean(badFields.username)}
+                className={cn(
+                  'min-h-[44px] w-full rounded-lg border bg-[#FAF9F6] px-3.5 py-2 text-base text-[#1C1917] transition-colors focus:bg-white disabled:opacity-60',
+                  badFields.username
+                    ? 'border-[#B91C1C] focus:border-[#B91C1C]'
+                    : 'border-[#D6D1C7] focus:border-[#0F766E]'
+                )}
+              />
+            </div>
 
-        {/* Accessible error banner with retry option for server errors */}
-        {error && (
-          <div className="error-box" role="alert">
-            <span aria-hidden="true">⚠</span>
-            <span>{error}</span>
-            {canRetry && (
-              <button type="button" className="retry-btn" onClick={() => void submitForm()}>
-                Try again
-              </button>
+            <div ref={passwordFieldRef} className="flex flex-col gap-1.5">
+              <label htmlFor="password" className="text-sm font-semibold text-[#1C1917]">
+                Password
+              </label>
+              <input
+                id="password"
+                type="password"
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value)
+                  if (badFields.password) setBadFields((prev) => ({ ...prev, password: false }))
+                }}
+                autoComplete={isSignUp ? 'new-password' : 'current-password'}
+                placeholder={isSignUp ? 'At least 8 characters' : 'Enter your password'}
+                disabled={loading}
+                aria-invalid={Boolean(badFields.password)}
+                className={cn(
+                  'min-h-[44px] w-full rounded-lg border bg-[#FAF9F6] px-3.5 py-2 text-base text-[#1C1917] transition-colors focus:bg-white disabled:opacity-60',
+                  badFields.password
+                    ? 'border-[#B91C1C] focus:border-[#B91C1C]'
+                    : 'border-[#D6D1C7] focus:border-[#0F766E]'
+                )}
+              />
+            </div>
+
+            {/* Invite code input slides in smoothly in Sign up mode */}
+            <AnimatePresence initial={false}>
+              {isSignUp && (
+                <motion.div
+                  key="invite-field"
+                  initial={reduceMotion ? false : { opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={reduceMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                  transition={{ duration: 0.2 }}
+                  className="overflow-hidden"
+                >
+                  <div ref={inviteFieldRef} className="flex flex-col gap-1.5 pt-0.5">
+                    <label htmlFor="inviteCode" className="text-sm font-semibold text-[#1C1917]">
+                      Invite code
+                    </label>
+                    <input
+                      id="inviteCode"
+                      type="text"
+                      value={inviteCode}
+                      onChange={(e) => {
+                        setInviteCode(e.target.value)
+                        if (badFields.inviteCode) {
+                          setBadFields((prev) => ({ ...prev, inviteCode: false }))
+                        }
+                      }}
+                      placeholder="Paste your one-time invite code"
+                      disabled={loading}
+                      aria-invalid={Boolean(badFields.inviteCode)}
+                      className={cn(
+                        'min-h-[44px] w-full rounded-lg border bg-[#FAF9F6] px-3.5 py-2 text-base text-[#1C1917] transition-colors focus:bg-white disabled:opacity-60',
+                        badFields.inviteCode
+                          ? 'border-[#B91C1C] focus:border-[#B91C1C]'
+                          : 'border-[#D6D1C7] focus:border-[#0F766E]'
+                      )}
+                    />
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Success banner shown right after account creation */}
+            {success && (
+              <div
+                className="flex items-center gap-2 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-3.5 py-2.5 text-sm font-medium text-[#166534]"
+                role="status"
+              >
+                <CheckCircle2 size={18} className="shrink-0" aria-hidden="true" />
+                <span>{success}</span>
+              </div>
             )}
-          </div>
-        )}
 
-        <button type="submit" className="primary-btn" disabled={loading}>
-          {loading
-            ? isSignUp
-              ? 'Creating account...'
-              : 'Logging in...'
-            : isSignUp
-              ? 'Sign up'
-              : 'Log in'}
-        </button>
+            <button
+              type="submit"
+              disabled={loading}
+              className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#0F766E] px-4 text-base font-semibold text-white transition-colors hover:bg-[#115E59] disabled:cursor-not-allowed disabled:opacity-65"
+            >
+              {loading && <Loader2 size={18} className="animate-spin" aria-hidden="true" />}
+              <span>
+                {loading
+                  ? isSignUp
+                    ? 'Creating account...'
+                    : 'Logging in...'
+                  : isSignUp
+                    ? 'Sign up'
+                    : 'Log in'}
+              </span>
+            </button>
 
-        <button type="button" className="link-btn" onClick={toggleMode} disabled={loading}>
-          {isSignUp ? 'Already have an account? Log in' : 'Have an invite code? Sign up'}
-        </button>
-      </form>
-    </section>
+            <button
+              type="button"
+              onClick={toggleMode}
+              disabled={loading}
+              className="min-h-[44px] w-full cursor-pointer rounded-lg border border-transparent bg-transparent px-3 text-sm font-semibold text-[#0F766E] transition-colors hover:bg-[#F1EFEA] hover:underline disabled:opacity-60"
+            >
+              {isSignUp ? 'Already have an account? Log in' : 'Have an invite code? Sign up'}
+            </button>
+          </form>
+        </motion.section>
+      </div>
+
+      {/* Bottom-center popup for login/signup warnings & errors */}
+      <BottomAlert
+        message={error}
+        canRetry={canRetry}
+        onRetry={() => void submitForm()}
+        onDismiss={() => setError('')}
+      />
+    </>
   )
 }

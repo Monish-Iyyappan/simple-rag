@@ -1,17 +1,33 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { AnimatePresence, motion, MotionConfig, useReducedMotion } from 'motion/react'
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  FileText,
+  Image as ImageIcon,
+  KeyRound,
+  LogOut,
+  Share2,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react'
 import './App.css'
 import { Login } from './Login'
 import { ApiError, apiFetch, clearToken, getRole, getToken } from './api'
+import { AskPromptInput } from './components/AskPromptInput'
+import { BottomAlert } from './components/BottomAlert'
+import { BrandLogo } from './components/BrandLogo'
+import { FileUploadZone } from './components/FileUploadZone'
+import { InteractiveBackground } from './components/InteractiveBackground'
+import { SpotlightCard } from './components/SpotlightCard'
+import { isImageFile } from './lib/utils'
 
 // Match backend 5MB document limit, 2MB image limit, and max 3 search images
 const MAX_FILE_BYTES = 5 * 1024 * 1024
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024
 const MAX_SEARCH_IMAGES = 3
-
-function isImageFile(name: string): boolean {
-  const lower = name.toLowerCase()
-  return lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg')
-}
 
 // Append newly chosen files while skipping exact duplicates already in the list
 function mergeUniqueFiles(existing: File[], incoming: File[]): File[] {
@@ -25,68 +41,6 @@ function mergeUniqueFiles(existing: File[], incoming: File[]): File[] {
     }
   }
   return next
-}
-
-// Reusable preview cards for staged upload files and search images with instant top-right X remove
-function StagedFilesPreview({
-  files,
-  disabled,
-  onRemove,
-}: {
-  files: File[]
-  disabled: boolean
-  onRemove: (index: number) => void
-}) {
-  const [previews, setPreviews] = useState<string[]>([])
-
-  useEffect(() => {
-    const urls = files.map((file) => (isImageFile(file.name) ? URL.createObjectURL(file) : ''))
-    setPreviews(urls)
-    return () => {
-      urls.forEach((url) => {
-        if (url) URL.revokeObjectURL(url)
-      })
-    }
-  }, [files])
-
-  if (files.length === 0) return null
-
-  return (
-    <ul className="staged-preview-grid" aria-label="Selected files">
-      {files.map((file, idx) => {
-        const previewUrl = previews[idx] || ''
-        const dotIdx = file.name.lastIndexOf('.')
-        const base = dotIdx > 0 ? file.name.slice(0, dotIdx) : file.name
-        const ext = dotIdx > 0 ? file.name.slice(dotIdx) : ''
-        const badge = ext ? ext.slice(1).toUpperCase() : 'FILE'
-
-        return (
-          <li key={`${file.name}-${file.size}-${file.lastModified}`} className="staged-card">
-            <button
-              type="button"
-              className="staged-remove-btn"
-              onClick={() => onRemove(idx)}
-              disabled={disabled}
-              aria-label={`Remove ${file.name}`}
-            >
-              <span aria-hidden="true">×</span>
-            </button>
-            {previewUrl ? (
-              <img className="staged-thumb" src={previewUrl} alt={file.name} />
-            ) : (
-              <div className="staged-file-badge" aria-hidden="true">
-                {badge}
-              </div>
-            )}
-            <span className="staged-name" title={file.name}>
-              <span>{base}</span>
-              {ext}
-            </span>
-          </li>
-        )
-      })}
-    </ul>
-  )
 }
 
 type SourceItem = {
@@ -119,10 +73,15 @@ type DocumentInfo = {
   sharedWith?: string[]
 }
 
+type CapabilitiesResponse = {
+  supportsImages?: boolean
+}
+
 function App() {
   // Check sessionStorage on load to see if user already has a token and admin role
   const [loggedIn, setLoggedIn] = useState(() => Boolean(getToken()))
   const [isAdmin, setIsAdmin] = useState(() => getRole() === 'admin')
+  const [supportsImages, setSupportsImages] = useState(false)
   const [sessionMessage, setSessionMessage] = useState('')
   const [question, setQuestion] = useState('')
   const [queryImages, setQueryImages] = useState<File[]>([])
@@ -159,6 +118,7 @@ function App() {
   const queryImageInputRef = useRef<HTMLInputElement>(null)
   const shareDialogRef = useRef<HTMLDialogElement>(null)
   const shareTitleId = useId()
+  const reduceMotion = useReducedMotion()
 
   // Clear token and reset screen back to the login page
   function handleLogout(notice = '') {
@@ -198,6 +158,7 @@ function App() {
     setCopied(false)
     setError('')
     setRetryTarget('')
+    setSupportsImages(false)
   }
 
   // Fallback light-dismiss (click outside) for browsers without native <dialog closedby="any">
@@ -248,26 +209,43 @@ function App() {
     }
   }
 
-  // Load the user's document list as soon as they are logged in
+  // Detect whether the active backend supports image upload and multimodal search
+  async function loadCapabilities() {
+    try {
+      const caps = await apiFetch<CapabilitiesResponse>(
+        '/api/capabilities',
+        {},
+        handleSessionExpired
+      )
+      setSupportsImages(Boolean(caps.supportsImages))
+    } catch {
+      // Safe fallback: hide image controls if endpoint is missing or backend is text-only
+      setSupportsImages(false)
+    }
+  }
+
+  // Load documents and backend capabilities as soon as the user is logged in
   useEffect(() => {
     if (loggedIn) {
       void loadDocuments()
+      void loadCapabilities()
     }
   }, [loggedIn])
 
   // Send a text question (/api/ask) or 1-3 search images (/api/ask-image on Java)
   async function ask() {
-    if (!question.trim() && queryImages.length === 0) return
+    const activeImages = supportsImages ? queryImages : []
+    if (!question.trim() && activeImages.length === 0) return
     setError('')
     setRetryTarget('')
 
-    if (queryImages.length > MAX_SEARCH_IMAGES) {
+    if (activeImages.length > MAX_SEARCH_IMAGES) {
       setError(`You can search with up to ${MAX_SEARCH_IMAGES} images at once.`)
       return
     }
 
     let totalImageBytes = 0
-    for (const img of queryImages) {
+    for (const img of activeImages) {
       if (!isImageFile(img.name)) {
         setError(`${img.name}: Search image must be a .png, .jpg, or .jpeg file.`)
         return
@@ -293,9 +271,9 @@ function App() {
 
     try {
       let data: AskResponse
-      if (queryImages.length > 0) {
+      if (activeImages.length > 0) {
         const form = new FormData()
-        for (const img of queryImages) {
+        for (const img of activeImages) {
           form.append('images', img)
         }
         form.append('mode', mode)
@@ -346,7 +324,11 @@ function App() {
     setDocMessage('')
 
     if (selectedFiles.length === 0) {
-      setUploadError('Please choose at least one .txt, .md, .pdf, .png, .jpg, or .jpeg file first.')
+      setUploadError(
+        supportsImages
+          ? 'Please choose at least one .txt, .md, .pdf, .png, .jpg, or .jpeg file first.'
+          : 'Please choose at least one .txt, .md, or .pdf file first.'
+      )
       return
     }
 
@@ -370,9 +352,14 @@ function App() {
         }
 
         const lowerName = file.name.toLowerCase()
-        const isImage = lowerName.endsWith('.png') || lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')
-        if (!lowerName.endsWith('.txt') && !lowerName.endsWith('.md') && !lowerName.endsWith('.pdf') && !isImage) {
-          failedMessages.push(`${file.name}: Only .txt, .md, .pdf, .png, .jpg, and .jpeg files are allowed.`)
+        const isImage = isImageFile(file.name)
+        const allowImage = supportsImages && isImage
+        if (!lowerName.endsWith('.txt') && !lowerName.endsWith('.md') && !lowerName.endsWith('.pdf') && !allowImage) {
+          failedMessages.push(
+            supportsImages
+              ? `${file.name}: Only .txt, .md, .pdf, .png, .jpg, and .jpeg files are allowed.`
+              : `${file.name}: Only .txt, .md, and .pdf files are allowed.`
+          )
           failedFiles.push(file)
           continue
         }
@@ -650,17 +637,52 @@ function App() {
   // Show login screen when there is no saved token
   if (!loggedIn) {
     return (
-      <main className="app">
-        <Login
-          sessionMessage={sessionMessage}
-          onLogin={() => {
-            setSessionMessage('')
-            setIsAdmin(getRole() === 'admin')
-            setLoggedIn(true)
-          }}
-        />
-      </main>
+      <MotionConfig reducedMotion="user">
+        <InteractiveBackground />
+        <main className="relative z-10 mx-auto w-[min(100%-32px,760px)] py-8 text-left text-[#1C1917]">
+          <Login
+            sessionMessage={sessionMessage}
+            onLogin={() => {
+              setSessionMessage('')
+              setIsAdmin(getRole() === 'admin')
+              setLoggedIn(true)
+            }}
+          />
+        </main>
+      </MotionConfig>
     )
+  }
+
+  function handlePickUploadFiles(picked: File[]) {
+    const nextFiles = mergeUniqueFiles(selectedFiles, picked)
+    setSelectedFiles(nextFiles)
+    const dupes = findDuplicateNames(nextFiles, documents)
+    setUploadRetry(false)
+    setUploadError(
+      dupes.length > 0 ? `${dupes.join(', ')}: Already uploaded. Delete it first to replace.` : ''
+    )
+    setUploadMessage('')
+  }
+
+  function handleRemoveUploadFile(idx: number) {
+    const nextFiles = selectedFiles.filter((_, i) => i !== idx)
+    setSelectedFiles(nextFiles)
+    const dupes = findDuplicateNames(nextFiles, documents)
+    setUploadRetry(false)
+    setUploadError(
+      dupes.length > 0 ? `${dupes.join(', ')}: Already uploaded. Delete it first to replace.` : ''
+    )
+  }
+
+  function handlePickQueryImages(picked: File[]) {
+    const merged = mergeUniqueFiles(queryImages, picked)
+    if (merged.length > MAX_SEARCH_IMAGES) {
+      setError(`You can search with up to ${MAX_SEARCH_IMAGES} images at once. Extra images were skipped.`)
+      setQueryImages(merged.slice(0, MAX_SEARCH_IMAGES))
+    } else {
+      setError('')
+      setQueryImages(merged)
+    }
   }
 
   // Show shared question page (Invite button shown only for admins)
@@ -678,490 +700,491 @@ function App() {
   )
 
   return (
-    <main className="app">
-      <header className="top-bar">
-        <h1>Simple RAG</h1>
-        <div className="top-actions">
-          {isAdmin && (
+    <MotionConfig reducedMotion="user">
+      <InteractiveBackground />
+      <main className="relative z-10 mx-auto my-6 flex w-[min(100%-32px,760px)] flex-col gap-4 text-left text-[#1C1917]">
+        {/* Header bar with Folio Lens brand + Invite & Log out actions */}
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2DFD7] pb-4">
+          <BrandLogo
+            subtitle={supportsImages ? 'Private Document & Image Search' : 'Private Document Search'}
+          />
+
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => void createInvite()}
+                disabled={inviting}
+                className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#D6D1C7] bg-[#F1EFEA] px-4 text-sm font-semibold text-[#1C1917] transition-colors hover:border-[#0F766E] hover:text-[#0F766E] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <KeyRound size={16} aria-hidden="true" />
+                <span>{inviting ? 'Creating...' : 'Invite'}</span>
+              </button>
+            )}
             <button
               type="button"
-              className="secondary-btn"
-              onClick={() => void createInvite()}
-              disabled={inviting}
+              onClick={() => handleLogout()}
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#D6D1C7] bg-white px-4 text-sm font-semibold text-[#1C1917] transition-colors hover:bg-[#F1EFEA]"
             >
-              {inviting ? 'Creating...' : 'Invite'}
+              <LogOut size={16} aria-hidden="true" />
+              <span>Log out</span>
             </button>
-          )}
-          <button type="button" className="logout-btn" onClick={() => handleLogout()}>
-            Log out
-          </button>
-        </div>
-      </header>
+          </div>
+        </header>
 
-      {/* Show generated one-time invite code with a Copy button */}
-      {inviteCode && (
-        <div className="success-box" role="status">
-          <span>
-            One-time invite code: <code>{inviteCode}</code>
-          </span>
-          <button type="button" className="retry-btn" onClick={() => void copyInvite()}>
-            {copied ? 'Copied!' : 'Copy'}
-          </button>
-        </div>
-      )}
-
-      {/* Document upload card (.txt, .md, .pdf up to 5MB, and images up to 2MB on Java) */}
-      <section className="upload-card">
-        <div className="row">
-          <input
-            ref={fileInputRef}
-            aria-label="Upload documents"
-            type="file"
-            multiple
-            accept=".txt,.md,.pdf,.png,.jpg,.jpeg"
-            onChange={(e) => {
-              const picked = Array.from(e.target.files ?? [])
-              if (picked.length > 0) {
-                const nextFiles = mergeUniqueFiles(selectedFiles, picked)
-                setSelectedFiles(nextFiles)
-                const dupes = findDuplicateNames(nextFiles, documents)
-                setUploadRetry(false)
-                setUploadError(
-                  dupes.length > 0
-                    ? `${dupes.join(', ')}: Already uploaded. Delete it first to replace.`
-                    : ''
-                )
-              }
-              setUploadMessage('')
-              e.target.value = ''
-            }}
-            disabled={uploading}
-          />
-          <button
-            type="button"
-            className="secondary-btn"
-            onClick={() => void uploadFiles()}
-            disabled={uploading || selectedFiles.length === 0}
+        {/* Show generated one-time invite code with Copy toggle */}
+        {inviteCode && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3 text-sm font-medium text-[#166534]"
+            role="status"
           >
-            {uploading
-              ? 'Uploading...'
-              : selectedFiles.length > 1
-                ? `Upload (${selectedFiles.length})`
-                : 'Upload'}
-          </button>
-        </div>
-        <StagedFilesPreview
+            <span className="flex flex-wrap items-center gap-2">
+              <CheckCircle2 size={18} className="shrink-0" aria-hidden="true" />
+              <span>One-time invite code:</span>
+              <code className="rounded bg-white px-2 py-0.5 font-mono text-xs font-semibold text-[#1C1917] border border-[#BBF7D0]">
+                {inviteCode}
+              </code>
+            </span>
+            <button
+              type="button"
+              onClick={() => void copyInvite()}
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#166534] bg-white px-3 text-sm font-semibold text-[#166534] hover:bg-[#DCFCE7]"
+            >
+              {copied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
+              <span>{copied ? 'Copied!' : 'Copy'}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Drag-and-drop document upload box with instant X preview removal */}
+        <FileUploadZone
           files={selectedFiles}
-          disabled={uploading}
-          onRemove={(idx) => {
-            const nextFiles = selectedFiles.filter((_, i) => i !== idx)
-            setSelectedFiles(nextFiles)
-            const dupes = findDuplicateNames(nextFiles, documents)
-            setUploadRetry(false)
-            setUploadError(
-              dupes.length > 0
-                ? `${dupes.join(', ')}: Already uploaded. Delete it first to replace.`
-                : ''
-            )
-          }}
+          uploading={uploading}
+          supportsImages={supportsImages}
+          uploadProgress={uploadProgress}
+          uploadMessage={uploadMessage}
+          fileInputRef={fileInputRef}
+          onFilesPicked={handlePickUploadFiles}
+          onRemoveFile={handleRemoveUploadFile}
+          onUpload={() => void uploadFiles()}
         />
-        {uploadProgress && (
-          <p className="muted-text" role="status">
-            {uploadProgress}
-          </p>
-        )}
-      </section>
 
-      {uploadMessage && (
-        <div className="success-box" role="status">
-          <span>{uploadMessage}</span>
-        </div>
-      )}
-
-      {uploadError && (
-        <div className="error-box" role="alert">
-          <span aria-hidden="true">⚠</span>
-          <span>{uploadError}</span>
-          {uploadRetry && (
-            <button type="button" className="retry-btn" onClick={() => void uploadFiles()}>
-              Try again
+        {/* Scrollable 4-row document library with Share & 2-step Delete */}
+        <section
+          className="flex flex-col gap-3 rounded-xl border border-[#E2DFD7] bg-[#F1EFEA] p-4"
+          aria-label="Your documents"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="m-0 text-base font-semibold text-[#1C1917]">
+              Your Documents{documents.length > 0 ? ` (${documents.length})` : ''}
+            </h2>
+            <button
+              type="button"
+              onClick={() => void openShareDialog()}
+              disabled={ownedDocs.length === 0 || Boolean(deletingDoc)}
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#D6D1C7] bg-white px-4 text-sm font-semibold text-[#1C1917] transition-colors hover:border-[#0F766E] hover:text-[#0F766E] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Share2 size={16} aria-hidden="true" />
+              <span>Share</span>
             </button>
-          )}
-        </div>
-      )}
+          </div>
 
-      {/* List of documents the user owns or can read, with Share button in card header */}
-      <section className="docs-card" aria-label="Your documents">
-        <div className="docs-header">
-          <h2 className="section-title">
-            Your Documents{documents.length > 0 ? ` (${documents.length})` : ''}
-          </h2>
-          <button
-            type="button"
-            className="secondary-btn"
-            onClick={() => void openShareDialog()}
-            disabled={ownedDocs.length === 0 || Boolean(deletingDoc)}
-          >
-            Share
-          </button>
-        </div>
-        {loadingDocs && documents.length === 0 ? (
-          <p className="muted-text">Loading documents...</p>
-        ) : documents.length === 0 ? (
-          <p className="muted-text">No documents uploaded yet.</p>
-        ) : (
-          <ul className="doc-list">
-            {documents.map((doc) => (
-              <li key={doc.source} className="doc-item">
-                <span className="doc-name">{doc.source}</span>
-                {!doc.isOwner ? (
-                  <span className="shared-badge">Shared</span>
-                ) : confirmDelete === doc.source ? (
-                  <div className="doc-actions">
-                    <button
-                      type="button"
-                      className="danger-btn"
-                      onClick={() => void deleteDocument(doc.source)}
-                      disabled={deletingDoc === doc.source}
-                    >
-                      {deletingDoc === doc.source ? 'Deleting...' : 'Confirm'}
-                    </button>
-                    <button
-                      type="button"
-                      className="secondary-btn"
-                      onClick={() => setConfirmDelete('')}
-                      disabled={deletingDoc === doc.source}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="danger-btn"
-                    onClick={() => {
-                      setConfirmDelete(doc.source)
-                      setDocMessage('')
-                      setError('')
-                    }}
-                    disabled={Boolean(deletingDoc)}
-                  >
-                    Delete
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      {/* Modal dialog for multi-file sharing, user suggestions, and removing shared access */}
-      <dialog
-        ref={shareDialogRef}
-        className="share-dialog"
-        aria-labelledby={shareTitleId}
-        onClose={resetShareDialogState}
-        {...({ closedby: 'any' } as Record<string, string>)}
-      >
-        <div className="dialog-header">
-          <h1 id={shareTitleId} className="dialog-title">
-            Share Documents
-          </h1>
-          <button
-            type="button"
-            className="secondary-btn"
-            onClick={closeShareDialog}
-            disabled={sharing}
-            aria-label="Close share dialog"
-          >
-            Close
-          </button>
-        </div>
-
-        <div className="field">
-          <label htmlFor="share-username">Share with username</label>
-          <input
-            id="share-username"
-            type="text"
-            autoFocus
-            value={shareUsername}
-            onChange={(e) => setShareUsername(e.target.value)}
-            placeholder="Type a username..."
-            disabled={sharing}
-          />
-        </div>
-
-        {/* Clickable registered username suggestions filtered from GET /api/users */}
-        <div className="suggestions-box" aria-label="Matching users">
-          {loadingUsers ? (
-            <p className="muted-text">Loading users...</p>
-          ) : availableUsers.length === 0 ? (
-            <p className="muted-text">No other registered users found.</p>
-          ) : matchingUsers.length === 0 ? (
-            <p className="muted-text">No matching users.</p>
+          {loadingDocs && documents.length === 0 ? (
+            <p className="m-0 text-sm text-[#57534E]">Loading documents...</p>
+          ) : documents.length === 0 ? (
+            <p className="m-0 text-sm text-[#57534E]">No documents uploaded yet.</p>
           ) : (
-            <div className="user-chips">
-              {matchingUsers.map((user) => (
-                <button
-                  key={user}
-                  type="button"
-                  className={
-                    shareUsername.trim() === user ? 'user-chip user-chip-active' : 'user-chip'
-                  }
-                  onClick={() => setShareUsername(user)}
-                  disabled={sharing}
-                >
-                  {user}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+            <ul className="m-0 flex max-h-[248px] flex-col gap-2 overflow-y-auto pr-1 list-none p-0 [scrollbar-gutter:stable]">
+              <AnimatePresence initial={false}>
+                {documents.map((doc) => (
+                  <motion.li
+                    key={doc.source}
+                    layout={!reduceMotion}
+                    initial={reduceMotion ? false : { opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
+                    transition={{ duration: 0.16 }}
+                    className="flex min-h-[56px] items-center justify-between gap-3 rounded-lg border border-[#E2DFD7] bg-white px-3.5 py-1.5 transition-colors hover:border-[#0F766E]/40"
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <FileText size={16} className="shrink-0 text-[#0F766E]" aria-hidden="true" />
+                      <span className="min-w-0 text-sm font-medium text-[#1C1917] wrap-anywhere">
+                        {doc.source}
+                      </span>
+                    </span>
 
-        <div className="docs-header">
-          <span className="section-title">
-            Your Owned Files ({selectedShareDocs.length} selected)
-          </span>
-          {ownedDocs.length > 1 && (
+                    {!doc.isOwner ? (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#E2DFD7] bg-[#F1EFEA] px-2.5 py-1 text-xs font-semibold text-[#57534E]">
+                        <Users size={13} aria-hidden="true" />
+                        <span>Shared</span>
+                      </span>
+                    ) : confirmDelete === doc.source ? (
+                      <div className="flex shrink-0 items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void deleteDocument(doc.source)}
+                          disabled={deletingDoc === doc.source}
+                          className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-lg bg-[#B91C1C] px-3.5 text-sm font-semibold text-white hover:bg-[#991B1B] disabled:cursor-not-allowed disabled:opacity-65"
+                        >
+                          {deletingDoc === doc.source ? 'Deleting...' : 'Confirm'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete('')}
+                          disabled={deletingDoc === doc.source}
+                          className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-lg border border-[#D6D1C7] bg-[#FAF9F6] px-3.5 text-sm font-semibold text-[#1C1917] hover:bg-[#F1EFEA]"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmDelete(doc.source)
+                          setDocMessage('')
+                          setError('')
+                        }}
+                        disabled={Boolean(deletingDoc)}
+                        className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3.5 text-sm font-semibold text-[#B91C1C] transition-colors hover:bg-[#B91C1C] hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <Trash2 size={15} aria-hidden="true" />
+                        <span>Delete</span>
+                      </button>
+                    )}
+                  </motion.li>
+                ))}
+              </AnimatePresence>
+            </ul>
+          )}
+        </section>
+
+        {/* Modal dialog for multi-file sharing, user suggestions, and removing shared access */}
+        <dialog
+          ref={shareDialogRef}
+          className="share-dialog m-auto max-h-[calc(100vh-32px)] w-[min(100%-32px,560px)] rounded-2xl border border-[#E2DFD7] bg-[#FAF9F6] p-6 text-[#1C1917] shadow-lg open:flex open:flex-col open:gap-4"
+          aria-labelledby={shareTitleId}
+          onClose={resetShareDialogState}
+          {...({ closedby: 'any' } as Record<string, string>)}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h1 id={shareTitleId} className="m-0 text-xl font-bold text-[#1C1917]">
+              Share Documents
+            </h1>
             <button
               type="button"
-              className="secondary-btn"
-              onClick={() => toggleAllShareDocs(ownedSources)}
+              onClick={closeShareDialog}
               disabled={sharing}
+              aria-label="Close share dialog"
+              className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border border-[#D6D1C7] bg-white text-[#1C1917] hover:bg-[#F1EFEA]"
             >
-              {selectedShareDocs.length === ownedDocs.length ? 'Clear all' : 'Select all'}
+              <X size={18} aria-hidden="true" />
             </button>
-          )}
-        </div>
+          </div>
 
-        {ownedDocs.length === 0 ? (
-          <p className="muted-text">You do not own any documents to share yet.</p>
-        ) : (
-          <ul className="share-checklist">
-            {ownedDocs.map((doc) => {
-              const checked = selectedShareDocs.includes(doc.source)
-              const sharedUsers = doc.sharedWith ?? []
-              return (
-                <li key={doc.source} className="share-check-item">
-                  <label className="share-check-label">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleShareDoc(doc.source)}
+          <div className="flex flex-col gap-1.5">
+            <label htmlFor="share-username" className="text-sm font-semibold text-[#1C1917]">
+              Share with username
+            </label>
+            <input
+              id="share-username"
+              type="text"
+              autoFocus
+              value={shareUsername}
+              onChange={(e) => setShareUsername(e.target.value)}
+              placeholder="Type a username..."
+              disabled={sharing}
+              className="min-h-[44px] w-full rounded-lg border border-[#D6D1C7] bg-white px-3.5 py-2 text-base text-[#1C1917] focus:border-[#0F766E] disabled:opacity-60"
+            />
+          </div>
+
+          {/* Clickable registered username suggestions filtered from GET /api/users */}
+          <div
+            className="rounded-lg border border-[#E2DFD7] bg-[#F1EFEA] p-2.5"
+            aria-label="Matching users"
+          >
+            {loadingUsers ? (
+              <p className="m-0 text-sm text-[#57534E]">Loading users...</p>
+            ) : availableUsers.length === 0 ? (
+              <p className="m-0 text-sm text-[#57534E]">No other registered users found.</p>
+            ) : matchingUsers.length === 0 ? (
+              <p className="m-0 text-sm text-[#57534E]">No matching users.</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {matchingUsers.map((user) => {
+                  const selected = shareUsername.trim() === user
+                  return (
+                    <button
+                      key={user}
+                      type="button"
+                      onClick={() => setShareUsername(user)}
                       disabled={sharing}
-                    />
-                    <span className="doc-name">{doc.source}</span>
-                  </label>
-                  {sharedUsers.length > 0 && (
-                    <div className="shared-users-row">
-                      <span className="muted-text">Shared with:</span>
-                      {sharedUsers.map((user) => {
-                        const isRevoking = revokingKey === `${doc.source}|${user}`
-                        return (
-                          <button
-                            key={user}
-                            type="button"
-                            className="revoke-chip"
-                            onClick={() => void revokeAccess(doc.source, user)}
-                            disabled={sharing || Boolean(revokingKey)}
-                            aria-label={`Remove ${user} from ${doc.source}`}
-                          >
-                            {isRevoking ? `Removing ${user}...` : `${user} ×`}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        )}
-
-        {shareProgress && (
-          <p className="muted-text" role="status">
-            {shareProgress}
-          </p>
-        )}
-
-        {shareNotice && (
-          <div className="success-box" role="status">
-            <span>{shareNotice}</span>
+                      className={
+                        selected
+                          ? 'min-h-[44px] cursor-pointer rounded-lg border border-[#0F766E] bg-[#0F766E] px-3 text-sm font-semibold text-white'
+                          : 'min-h-[44px] cursor-pointer rounded-lg border border-[#D6D1C7] bg-white px-3 text-sm font-medium text-[#1C1917] hover:border-[#0F766E]'
+                      }
+                    >
+                      {user}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
-        )}
 
-        {shareError && (
-          <div className="error-box" role="alert">
-            <span aria-hidden="true">⚠</span>
-            <span>{shareError}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-semibold text-[#1C1917]">
+              Your Owned Files ({selectedShareDocs.length} selected)
+            </span>
+            {ownedDocs.length > 1 && (
+              <button
+                type="button"
+                onClick={() => toggleAllShareDocs(ownedSources)}
+                disabled={sharing}
+                className="min-h-[44px] cursor-pointer rounded-lg border border-[#D6D1C7] bg-white px-3 text-sm font-semibold text-[#1C1917] hover:bg-[#F1EFEA]"
+              >
+                {selectedShareDocs.length === ownedDocs.length ? 'Clear all' : 'Select all'}
+              </button>
+            )}
           </div>
-        )}
 
-        <div className="dialog-actions">
-          <button
-            type="button"
-            className="secondary-btn"
-            onClick={closeShareDialog}
-            disabled={sharing}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="primary-btn"
-            onClick={() => void shareSelectedDocuments()}
-            disabled={sharing || selectedShareDocs.length === 0}
-          >
-            {sharing
-              ? 'Sharing...'
-              : selectedShareDocs.length > 1
-                ? `Share (${selectedShareDocs.length})`
-                : 'Share Selected'}
-          </button>
-        </div>
-      </dialog>
-
-      {docMessage && (
-        <div className="success-box" role="status">
-          <span>{docMessage}</span>
-        </div>
-      )}
-
-      <section className="ask-card" aria-label="Ask a question">
-        <div className="row">
-          <input
-            aria-label="Question"
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && void ask()}
-            placeholder="Type your question"
-            disabled={loading}
-          />
-          <select
-            className="mode-select"
-            aria-label="Search mode"
-            value={mode}
-            onChange={(e) => setMode(e.target.value as 'vector' | 'hybrid')}
-            disabled={loading}
-          >
-            <option value="vector">Meaning Only</option>
-            <option value="hybrid">Smart Search</option>
-          </select>
-          <button type="button" className="primary-btn" onClick={() => void ask()} disabled={loading}>
-            {loading ? 'Thinking...' : 'Ask'}
-          </button>
-        </div>
-
-        {/* Optional multi-picture search input (up to 3 images for Java multimodal search) */}
-        <div className="image-query-row">
-          <label htmlFor="query-image" className="image-query-label">
-            Search with images (optional, up to {MAX_SEARCH_IMAGES}):
-          </label>
-          <input
-            id="query-image"
-            ref={queryImageInputRef}
-            className="image-query-input"
-            type="file"
-            multiple
-            accept=".png,.jpg,.jpeg"
-            onChange={(e) => {
-              const picked = Array.from(e.target.files ?? [])
-              if (picked.length > 0) {
-                const merged = mergeUniqueFiles(queryImages, picked)
-                if (merged.length > MAX_SEARCH_IMAGES) {
-                  setError(`You can search with up to ${MAX_SEARCH_IMAGES} images at once. Extra images were skipped.`)
-                  setQueryImages(merged.slice(0, MAX_SEARCH_IMAGES))
-                } else {
-                  setError('')
-                  setQueryImages(merged)
-                }
-              }
-              e.target.value = ''
-            }}
-            disabled={loading || queryImages.length >= MAX_SEARCH_IMAGES}
-          />
-        </div>
-        <StagedFilesPreview
-          files={queryImages}
-          disabled={loading}
-          onRemove={(idx) => {
-            setQueryImages((prev) => prev.filter((_, i) => i !== idx))
-          }}
-        />
-      </section>
-
-      {error && (
-        <div className="error-box" role="alert">
-          <span aria-hidden="true">⚠</span>
-          <span>{error}</span>
-          {retryTarget && (
-            <button
-              type="button"
-              className="retry-btn"
-              onClick={() =>
-                void (retryTarget === 'docs' ? loadDocuments() : ask())
-              }
-            >
-              Try again
-            </button>
+          {ownedDocs.length === 0 ? (
+            <p className="m-0 text-sm text-[#57534E]">You do not own any documents to share yet.</p>
+          ) : (
+            <ul className="m-0 flex max-h-[192px] flex-col gap-2 overflow-y-auto pr-1 list-none p-0 [scrollbar-gutter:stable]">
+              {ownedDocs.map((doc) => {
+                const checked = selectedShareDocs.includes(doc.source)
+                const sharedUsers = doc.sharedWith ?? []
+                return (
+                  <li
+                    key={doc.source}
+                    className="flex flex-col gap-2 rounded-lg border border-[#E2DFD7] bg-white px-3 py-2"
+                  >
+                    <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleShareDoc(doc.source)}
+                        disabled={sharing}
+                        className="h-5 w-5 shrink-0 cursor-pointer accent-[#0F766E]"
+                      />
+                      <span className="min-w-0 text-sm font-medium text-[#1C1917] wrap-anywhere">
+                        {doc.source}
+                      </span>
+                    </label>
+                    {sharedUsers.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-medium text-[#57534E]">Shared with:</span>
+                        {sharedUsers.map((user) => {
+                          const isRevoking = revokingKey === `${doc.source}|${user}`
+                          return (
+                            <button
+                              key={user}
+                              type="button"
+                              onClick={() => void revokeAccess(doc.source, user)}
+                              disabled={sharing || Boolean(revokingKey)}
+                              aria-label={`Remove ${user} from ${doc.source}`}
+                              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 text-xs font-semibold text-[#B91C1C] hover:bg-[#FEE2E2] disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                              <span>{isRevoking ? `Removing ${user}...` : `${user} ×`}</span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
           )}
-        </div>
-      )}
 
-      {answer && (
-        <section className="answer-box" aria-label="Answer">
-          <h2 className="box-title">Answer</h2>
-          <p className="answer">{answer}</p>
-          {answerImages.length > 0 && !answer.toLowerCase().startsWith("i don't know") && (
-            <div className="answer-images">
-              {answerImages.map((img, i) => (
-                <figure className="answer-image-card" key={i}>
-                  <img
-                    className="answer-image"
-                    src={`data:${img.mimeType};base64,${img.imageData}`}
-                    alt={img.source || 'Matched image'}
-                  />
-                  {img.source && (
-                    <figcaption className="answer-image-caption">{img.source}</figcaption>
-                  )}
-                </figure>
-              ))}
+          {shareProgress && (
+            <p className="m-0 text-sm text-[#57534E]" role="status">
+              {shareProgress}
+            </p>
+          )}
+
+          {shareNotice && (
+            <div
+              className="flex items-center gap-2 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-3.5 py-2.5 text-sm font-medium text-[#166534]"
+              role="status"
+            >
+              <CheckCircle2 size={18} className="shrink-0" aria-hidden="true" />
+              <span>{shareNotice}</span>
             </div>
           )}
-        </section>
-      )}
 
-      {sources.length > 0 && (
-        <section className="sources-box" aria-label="Sources">
-          <h3 className="sources-title">Sources (Retrieved Chunks)</h3>
-          {sources.map((entry, i) => {
-            if (typeof entry === 'string') {
-              return (
-                <div className="source" key={i}>
-                  {entry}
-                </div>
-              )
-            }
-            const showImage = entry.type === 'image' && entry.imageData && entry.mimeType
-            return (
-              <div className="source source-item" key={i}>
-                {showImage && (
-                  <img
-                    className="source-image"
-                    src={`data:${entry.mimeType};base64,${entry.imageData}`}
-                    alt={entry.source || 'Matched image'}
-                  />
+          <div className="flex flex-wrap justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={closeShareDialog}
+              disabled={sharing}
+              className="min-h-[44px] cursor-pointer rounded-lg border border-[#D6D1C7] bg-white px-4 text-sm font-semibold text-[#1C1917] hover:bg-[#F1EFEA]"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void shareSelectedDocuments()}
+              disabled={sharing || selectedShareDocs.length === 0}
+              className="min-h-[44px] cursor-pointer rounded-lg bg-[#0F766E] px-4 text-sm font-semibold text-white hover:bg-[#115E59] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {sharing
+                ? 'Sharing...'
+                : selectedShareDocs.length > 1
+                  ? `Share (${selectedShareDocs.length})`
+                  : 'Share Selected'}
+            </button>
+          </div>
+
+          {/* Render inside top-layer dialog so Share errors still pop up at bottom center */}
+          <BottomAlert message={shareError} onDismiss={() => setShareError('')} />
+        </dialog>
+
+        {docMessage && (
+          <div
+            className="flex items-center gap-2 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3 text-sm font-medium text-[#166534]"
+            role="status"
+          >
+            <CheckCircle2 size={18} className="shrink-0" aria-hidden="true" />
+            <span className="wrap-anywhere">{docMessage}</span>
+          </div>
+        )}
+
+        {/* Cycling Ask input, sliding mode toggle, and multi-image search bar */}
+        <AskPromptInput
+          question={question}
+          mode={mode}
+          supportsImages={supportsImages}
+          queryImages={queryImages}
+          maxImages={MAX_SEARCH_IMAGES}
+          loading={loading}
+          queryImageInputRef={queryImageInputRef}
+          onQuestionChange={setQuestion}
+          onModeChange={setMode}
+          onQueryImagesPicked={handlePickQueryImages}
+          onRemoveQueryImage={(idx) => setQueryImages((prev) => prev.filter((_, i) => i !== idx))}
+          onAsk={() => void ask()}
+        />
+
+        {/* Answer display inside SpotlightCard with high-contrast Warm Paper inner card */}
+        {answer && (
+          <motion.div
+            initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22 }}
+          >
+            <SpotlightCard ariaLabel="Answer">
+              <div className="flex flex-col gap-3 rounded-lg border border-[#E2DFD7] border-l-4 border-l-[#0F766E] bg-white p-4">
+                <h2 className="m-0 text-xs font-bold tracking-wider uppercase text-[#0F766E]">
+                  Answer
+                </h2>
+                <p className="m-0 whitespace-pre-wrap text-base leading-relaxed font-medium text-[#1C1917] wrap-anywhere">
+                  {answer}
+                </p>
+
+                {answerImages.length > 0 && !answer.toLowerCase().startsWith("i don't know") && (
+                  <div className="mt-1 flex flex-wrap gap-3">
+                    {answerImages.map((img, i) => (
+                      <figure
+                        className="m-0 flex max-w-[260px] flex-col gap-1.5 rounded-lg border border-[#E2DFD7] bg-[#FAF9F6] p-2"
+                        key={i}
+                      >
+                        <img
+                          className="max-h-[200px] w-full rounded object-contain"
+                          src={`data:${img.mimeType};base64,${img.imageData}`}
+                          alt={img.source || 'Matched image'}
+                        />
+                        {img.source && (
+                          <figcaption className="flex items-center gap-1 text-xs font-semibold text-[#0F766E] wrap-anywhere">
+                            <ImageIcon size={13} className="shrink-0" aria-hidden="true" />
+                            <span>{img.source}</span>
+                          </figcaption>
+                        )}
+                      </figure>
+                    ))}
+                  </div>
                 )}
-                <div className="source-body">
-                  {entry.source && <div className="source-label">{entry.source}</div>}
-                  <div>{entry.text}</div>
-                </div>
               </div>
-            )
-          })}
-        </section>
-      )}
-    </main>
+            </SpotlightCard>
+          </motion.div>
+        )}
+
+        {/* Retrieved chunks inside SpotlightCard */}
+        {sources.length > 0 && (
+          <motion.div
+            initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.24, delay: reduceMotion ? 0 : 0.04 }}
+          >
+            <SpotlightCard ariaLabel="Sources">
+              <div className="flex flex-col gap-2.5">
+                <h3 className="m-0 text-xs font-bold tracking-wider uppercase text-[#57534E]">
+                  Sources (Retrieved Chunks)
+                </h3>
+                {sources.map((entry, i) => {
+                  if (typeof entry === 'string') {
+                    return (
+                      <div
+                        className="rounded-lg border border-[#E2DFD7] border-l-3 border-l-[#57534E] bg-white px-3.5 py-2.5 text-sm leading-relaxed text-[#1C1917] wrap-anywhere"
+                        key={i}
+                      >
+                        {entry}
+                      </div>
+                    )
+                  }
+                  const showImage = entry.type === 'image' && entry.imageData && entry.mimeType
+                  return (
+                    <div
+                      className="flex flex-wrap items-start gap-3 rounded-lg border border-[#E2DFD7] border-l-3 border-l-[#0F766E] bg-white px-3.5 py-3 text-sm leading-relaxed text-[#1C1917] wrap-anywhere"
+                      key={i}
+                    >
+                      {showImage && (
+                        <img
+                          className="max-h-[160px] w-[180px] max-w-full shrink-0 rounded-md border border-[#E2DFD7] bg-[#FAF9F6] object-contain"
+                          src={`data:${entry.mimeType};base64,${entry.imageData}`}
+                          alt={entry.source || 'Matched image'}
+                        />
+                      )}
+                      <div className="min-w-[200px] flex-1">
+                        {entry.source && (
+                          <div className="mb-1 text-xs font-bold text-[#0F766E]">
+                            {entry.source}
+                          </div>
+                        )}
+                        <div>{entry.text}</div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </SpotlightCard>
+          </motion.div>
+        )}
+      </main>
+
+      {/* Bottom-center popup for all upload, search, and document errors/warnings */}
+      <BottomAlert
+        message={uploadError || error}
+        canRetry={uploadError ? uploadRetry : Boolean(retryTarget)}
+        onRetry={() => {
+          if (uploadError) {
+            void uploadFiles()
+          } else if (retryTarget === 'docs') {
+            void loadDocuments()
+          } else {
+            void ask()
+          }
+        }}
+        onDismiss={() => {
+          setUploadError('')
+          setUploadRetry(false)
+          setError('')
+          setRetryTarget('')
+        }}
+      />
+    </MotionConfig>
   )
 }
 

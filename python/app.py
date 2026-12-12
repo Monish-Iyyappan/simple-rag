@@ -98,6 +98,9 @@ async def handle_unexpected_error(_request: Request, exc: Exception):
 def health():
     return "RAG API is running"
 
+@app.get("/capabilities")
+def capabilities():
+    return {"supportsImages" : False}
 
 @app.post("/register")
 def register(body: AuthRequest, request: Request):
