@@ -8,7 +8,7 @@ type SpotlightCardProps = {
   ariaLabel?: string
 }
 
-// React Bits-inspired subtle pointer spotlight card tuned for Warm Paper + Deep Teal
+// React Bits-inspired subtle pointer spotlight card with crisp Warm Stone border
 export function SpotlightCard({ children, className, ariaLabel }: SpotlightCardProps) {
   const cardRef = useRef<HTMLElement>(null)
   const reduceMotion = useReducedMotion()
@@ -29,7 +29,7 @@ export function SpotlightCard({ children, className, ariaLabel }: SpotlightCardP
       onMouseEnter={() => !reduceMotion && setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       className={cn(
-        'relative overflow-hidden rounded-xl border border-[#E2DFD7] bg-[#F1EFEA] p-4 transition-colors',
+        'relative overflow-hidden rounded-2xl border-[1.5px] border-[#C9C3B8] bg-[#F1EFEA] p-4 sm:p-5 shadow-sm transition-colors',
         className
       )}
     >

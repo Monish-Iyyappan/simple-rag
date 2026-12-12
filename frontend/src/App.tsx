@@ -702,9 +702,9 @@ function App() {
   return (
     <MotionConfig reducedMotion="user">
       <InteractiveBackground />
-      <main className="relative z-10 mx-auto my-6 flex w-[min(100%-32px,760px)] flex-col gap-4 text-left text-[#1C1917]">
-        {/* Header bar with Folio Lens brand + Invite & Log out actions */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2DFD7] pb-4">
+      <main className="relative z-10 mx-auto my-6 flex w-[min(100%-32px,880px)] flex-col gap-4 pb-16 text-left text-[#1C1917]">
+        {/* Header bar card with Folio Lens brand + Invite & Log out actions */}
+        <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border-[1.5px] border-[#C9C3B8] bg-[#F1EFEA] px-5 py-3.5 shadow-sm">
           <BrandLogo
             subtitle={supportsImages ? 'Private Document & Image Search' : 'Private Document Search'}
           />
@@ -715,7 +715,7 @@ function App() {
                 type="button"
                 onClick={() => void createInvite()}
                 disabled={inviting}
-                className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#D6D1C7] bg-[#F1EFEA] px-4 text-sm font-semibold text-[#1C1917] transition-colors hover:border-[#0F766E] hover:text-[#0F766E] disabled:cursor-not-allowed disabled:opacity-60"
+                className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[#C9C3B8] bg-white px-4 text-sm font-semibold text-[#1C1917] transition-all duration-100 hover:border-[#0F766E] hover:text-[#0F766E] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <KeyRound size={16} aria-hidden="true" />
                 <span>{inviting ? 'Creating...' : 'Invite'}</span>
@@ -724,7 +724,7 @@ function App() {
             <button
               type="button"
               onClick={() => handleLogout()}
-              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#D6D1C7] bg-white px-4 text-sm font-semibold text-[#1C1917] transition-colors hover:bg-[#F1EFEA]"
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[#C9C3B8] bg-white px-4 text-sm font-semibold text-[#1C1917] transition-all duration-100 hover:bg-[#FAF9F6] active:scale-[0.98]"
             >
               <LogOut size={16} aria-hidden="true" />
               <span>Log out</span>
@@ -735,20 +735,20 @@ function App() {
         {/* Show generated one-time invite code with Copy toggle */}
         {inviteCode && (
           <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3 text-sm font-medium text-[#166534]"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#86EFAC] bg-[#F0FDF4] px-4 py-3 text-sm font-medium text-[#166534] shadow-2xs"
             role="status"
           >
             <span className="flex flex-wrap items-center gap-2">
               <CheckCircle2 size={18} className="shrink-0" aria-hidden="true" />
               <span>One-time invite code:</span>
-              <code className="rounded bg-white px-2 py-0.5 font-mono text-xs font-semibold text-[#1C1917] border border-[#BBF7D0]">
+              <code className="rounded border border-[#86EFAC] bg-white px-2 py-0.5 font-mono text-xs font-semibold text-[#1C1917]">
                 {inviteCode}
               </code>
             </span>
             <button
               type="button"
               onClick={() => void copyInvite()}
-              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#166534] bg-white px-3 text-sm font-semibold text-[#166534] hover:bg-[#DCFCE7]"
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#166534] bg-white px-3 text-sm font-semibold text-[#166534] transition-transform duration-100 hover:bg-[#DCFCE7] active:scale-[0.98]"
             >
               {copied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
               <span>{copied ? 'Copied!' : 'Copy'}</span>
@@ -756,113 +756,243 @@ function App() {
           </div>
         )}
 
-        {/* Drag-and-drop document upload box with instant X preview removal */}
-        <FileUploadZone
-          files={selectedFiles}
-          uploading={uploading}
+        {/* Primary task first (Frequency of use): full-width Ask box + mode toggle + optional images */}
+        <AskPromptInput
+          question={question}
+          mode={mode}
           supportsImages={supportsImages}
-          uploadProgress={uploadProgress}
-          uploadMessage={uploadMessage}
-          fileInputRef={fileInputRef}
-          onFilesPicked={handlePickUploadFiles}
-          onRemoveFile={handleRemoveUploadFile}
-          onUpload={() => void uploadFiles()}
+          queryImages={queryImages}
+          maxImages={MAX_SEARCH_IMAGES}
+          loading={loading}
+          queryImageInputRef={queryImageInputRef}
+          onQuestionChange={setQuestion}
+          onModeChange={setMode}
+          onQueryImagesPicked={handlePickQueryImages}
+          onRemoveQueryImage={(idx) => setQueryImages((prev) => prev.filter((_, i) => i !== idx))}
+          onAsk={() => void ask()}
         />
 
-        {/* Scrollable 4-row document library with Share & 2-step Delete */}
-        <section
-          className="flex flex-col gap-3 rounded-xl border border-[#E2DFD7] bg-[#F1EFEA] p-4"
-          aria-label="Your documents"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="m-0 text-base font-semibold text-[#1C1917]">
-              Your Documents{documents.length > 0 ? ` (${documents.length})` : ''}
-            </h2>
-            <button
-              type="button"
-              onClick={() => void openShareDialog()}
-              disabled={ownedDocs.length === 0 || Boolean(deletingDoc)}
-              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-lg border border-[#D6D1C7] bg-white px-4 text-sm font-semibold text-[#1C1917] transition-colors hover:border-[#0F766E] hover:text-[#0F766E] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Share2 size={16} aria-hidden="true" />
-              <span>Share</span>
-            </button>
-          </div>
+        {/* Answer display opens directly underneath Ask */}
+        {answer && (
+          <motion.div
+            initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <SpotlightCard ariaLabel="Answer">
+              <div className="flex flex-col gap-3 rounded-xl border border-[#D6D1C7] border-l-4 border-l-[#0F766E] bg-white p-4">
+                <h2 className="m-0 text-xs font-bold tracking-wider uppercase text-[#0F766E]">
+                  Answer
+                </h2>
+                <p className="m-0 whitespace-pre-wrap text-base leading-relaxed font-medium text-[#1C1917] wrap-anywhere">
+                  {answer}
+                </p>
 
-          {loadingDocs && documents.length === 0 ? (
-            <p className="m-0 text-sm text-[#57534E]">Loading documents...</p>
-          ) : documents.length === 0 ? (
-            <p className="m-0 text-sm text-[#57534E]">No documents uploaded yet.</p>
-          ) : (
-            <ul className="m-0 flex max-h-[248px] flex-col gap-2 overflow-y-auto pr-1 list-none p-0 [scrollbar-gutter:stable]">
-              <AnimatePresence initial={false}>
-                {documents.map((doc) => (
-                  <motion.li
-                    key={doc.source}
-                    layout={!reduceMotion}
-                    initial={reduceMotion ? false : { opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
-                    transition={{ duration: 0.16 }}
-                    className="flex min-h-[56px] items-center justify-between gap-3 rounded-lg border border-[#E2DFD7] bg-white px-3.5 py-1.5 transition-colors hover:border-[#0F766E]/40"
-                  >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <FileText size={16} className="shrink-0 text-[#0F766E]" aria-hidden="true" />
-                      <span className="min-w-0 text-sm font-medium text-[#1C1917] wrap-anywhere">
-                        {doc.source}
-                      </span>
-                    </span>
-
-                    {!doc.isOwner ? (
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#E2DFD7] bg-[#F1EFEA] px-2.5 py-1 text-xs font-semibold text-[#57534E]">
-                        <Users size={13} aria-hidden="true" />
-                        <span>Shared</span>
-                      </span>
-                    ) : confirmDelete === doc.source ? (
-                      <div className="flex shrink-0 items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void deleteDocument(doc.source)}
-                          disabled={deletingDoc === doc.source}
-                          className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-lg bg-[#B91C1C] px-3.5 text-sm font-semibold text-white hover:bg-[#991B1B] disabled:cursor-not-allowed disabled:opacity-65"
-                        >
-                          {deletingDoc === doc.source ? 'Deleting...' : 'Confirm'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDelete('')}
-                          disabled={deletingDoc === doc.source}
-                          className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-lg border border-[#D6D1C7] bg-[#FAF9F6] px-3.5 text-sm font-semibold text-[#1C1917] hover:bg-[#F1EFEA]"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setConfirmDelete(doc.source)
-                          setDocMessage('')
-                          setError('')
-                        }}
-                        disabled={Boolean(deletingDoc)}
-                        className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3.5 text-sm font-semibold text-[#B91C1C] transition-colors hover:bg-[#B91C1C] hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                {answerImages.length > 0 && !answer.toLowerCase().startsWith("i don't know") && (
+                  <div className="mt-1 flex flex-wrap gap-3">
+                    {answerImages.map((img, i) => (
+                      <figure
+                        className="m-0 flex max-w-[260px] flex-col gap-1.5 rounded-xl border border-[#C9C3B8] bg-[#FAF9F6] p-2"
+                        key={i}
                       >
-                        <Trash2 size={15} aria-hidden="true" />
-                        <span>Delete</span>
-                      </button>
-                    )}
-                  </motion.li>
-                ))}
-              </AnimatePresence>
-            </ul>
-          )}
-        </section>
+                        <img
+                          className="max-h-[200px] w-full rounded-lg object-contain"
+                          src={`data:${img.mimeType};base64,${img.imageData}`}
+                          alt={img.source || 'Matched image'}
+                        />
+                        {img.source && (
+                          <figcaption className="flex items-center gap-1 text-xs font-semibold text-[#0F766E] wrap-anywhere">
+                            <ImageIcon size={13} className="shrink-0" aria-hidden="true" />
+                            <span>{img.source}</span>
+                          </figcaption>
+                        )}
+                      </figure>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </SpotlightCard>
+          </motion.div>
+        )}
+
+        {/* Retrieved chunks follow-through with subtle staggering */}
+        {sources.length > 0 && (
+          <motion.div
+            initial={reduceMotion ? false : { opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.24, delay: reduceMotion ? 0 : 0.05, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <SpotlightCard ariaLabel="Sources">
+              <div className="flex flex-col gap-2.5">
+                <h3 className="m-0 text-xs font-bold tracking-wider uppercase text-[#57534E]">
+                  Sources (Retrieved Chunks)
+                </h3>
+                {sources.map((entry, i) => {
+                  const staggerDelay = reduceMotion ? 0 : i * 0.045
+                  if (typeof entry === 'string') {
+                    return (
+                      <motion.div
+                        initial={reduceMotion ? false : { opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.18, delay: staggerDelay }}
+                        className="rounded-xl border border-[#D6D1C7] border-l-3 border-l-[#57534E] bg-white px-3.5 py-2.5 text-sm leading-relaxed text-[#1C1917] wrap-anywhere"
+                        key={i}
+                      >
+                        {entry}
+                      </motion.div>
+                    )
+                  }
+                  const showImage = entry.type === 'image' && entry.imageData && entry.mimeType
+                  return (
+                    <motion.div
+                      initial={reduceMotion ? false : { opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.18, delay: staggerDelay }}
+                      className="flex flex-wrap items-start gap-3 rounded-xl border border-[#D6D1C7] border-l-3 border-l-[#0F766E] bg-white px-3.5 py-3 text-sm leading-relaxed text-[#1C1917] wrap-anywhere"
+                      key={i}
+                    >
+                      {showImage && (
+                        <img
+                          className="max-h-[160px] w-[180px] max-w-full shrink-0 rounded-lg border border-[#D6D1C7] bg-[#FAF9F6] object-contain"
+                          src={`data:${entry.mimeType};base64,${entry.imageData}`}
+                          alt={entry.source || 'Matched image'}
+                        />
+                      )}
+                      <div className="min-w-[200px] flex-1">
+                        {entry.source && (
+                          <div className="mb-1 text-xs font-bold text-[#0F766E]">
+                            {entry.source}
+                          </div>
+                        )}
+                        <div>{entry.text}</div>
+                      </div>
+                    </motion.div>
+                  )
+                })}
+              </div>
+            </SpotlightCard>
+          </motion.div>
+        )}
+
+        {/* Secondary workspace row: Upload Files + Your Documents side-by-side on desktop */}
+        <div className="grid grid-cols-1 items-stretch gap-4 md:grid-cols-2">
+          <FileUploadZone
+            files={selectedFiles}
+            uploading={uploading}
+            supportsImages={supportsImages}
+            uploadProgress={uploadProgress}
+            uploadMessage={uploadMessage}
+            fileInputRef={fileInputRef}
+            onFilesPicked={handlePickUploadFiles}
+            onRemoveFile={handleRemoveUploadFile}
+            onUpload={() => void uploadFiles()}
+          />
+
+          {/* Scrollable 4-row document library with Share & 2-step Delete */}
+          <section
+            className="flex h-full flex-col gap-3 rounded-2xl border-[1.5px] border-[#C9C3B8] bg-[#F1EFEA] p-4 shadow-sm"
+            aria-label="Your documents"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="m-0 text-base font-semibold text-[#1C1917]">
+                Your Documents{documents.length > 0 ? ` (${documents.length})` : ''}
+              </h2>
+              <button
+                type="button"
+                onClick={() => void openShareDialog()}
+                disabled={ownedDocs.length === 0 || Boolean(deletingDoc)}
+                className="inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[#C9C3B8] bg-white px-4 text-sm font-semibold text-[#1C1917] transition-all duration-100 hover:border-[#0F766E] hover:text-[#0F766E] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Share2 size={16} aria-hidden="true" />
+                <span>Share</span>
+              </button>
+            </div>
+
+            {loadingDocs && documents.length === 0 ? (
+              <p className="m-0 text-sm text-[#57534E]">Loading documents...</p>
+            ) : documents.length === 0 ? (
+              <p className="m-0 text-sm text-[#57534E]">No documents uploaded yet.</p>
+            ) : (
+              <ul className="m-0 flex max-h-[248px] flex-col gap-2 overflow-y-auto pr-1 list-none p-0 [scrollbar-gutter:stable]">
+                <AnimatePresence initial={false}>
+                  {documents.map((doc) => (
+                    <motion.li
+                      key={doc.source}
+                      layout={!reduceMotion}
+                      initial={reduceMotion ? false : { opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
+                      transition={{ duration: 0.16 }}
+                      className="flex min-h-[56px] items-center justify-between gap-2.5 rounded-xl border border-[#D6D1C7] bg-white px-3.5 py-1.5 transition-colors hover:border-[#0F766E]/50"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <FileText size={16} className="shrink-0 text-[#0F766E]" aria-hidden="true" />
+                        <span className="min-w-0 text-sm font-medium text-[#1C1917] wrap-anywhere">
+                          {doc.source}
+                        </span>
+                      </span>
+
+                      {!doc.isOwner ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#D6D1C7] bg-[#F1EFEA] px-2.5 py-1 text-xs font-semibold text-[#57534E]">
+                          <Users size={13} aria-hidden="true" />
+                          <span>Shared</span>
+                        </span>
+                      ) : confirmDelete === doc.source ? (
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void deleteDocument(doc.source)}
+                            disabled={deletingDoc === doc.source}
+                            className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-xl bg-[#B91C1C] px-3 text-sm font-semibold text-white transition-transform duration-100 hover:bg-[#991B1B] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-65"
+                          >
+                            {deletingDoc === doc.source ? 'Deleting...' : 'Confirm'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDelete('')}
+                            disabled={deletingDoc === doc.source}
+                            className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-xl border border-[#C9C3B8] bg-[#FAF9F6] px-3 text-sm font-semibold text-[#1C1917] transition-transform duration-100 hover:bg-[#F1EFEA] active:scale-[0.98]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDelete(doc.source)
+                            setDocMessage('')
+                            setError('')
+                          }}
+                          disabled={Boolean(deletingDoc)}
+                          className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 text-sm font-semibold text-[#B91C1C] transition-all duration-100 hover:bg-[#B91C1C] hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          <Trash2 size={15} aria-hidden="true" />
+                          <span>Delete</span>
+                        </button>
+                      )}
+                    </motion.li>
+                  ))}
+                </AnimatePresence>
+              </ul>
+            )}
+
+            {docMessage && (
+              <div
+                className="mt-auto flex items-center gap-2 rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-3.5 py-2.5 text-sm font-medium text-[#166534]"
+                role="status"
+              >
+                <CheckCircle2 size={18} className="shrink-0" aria-hidden="true" />
+                <span className="wrap-anywhere">{docMessage}</span>
+              </div>
+            )}
+          </section>
+        </div>
 
         {/* Modal dialog for multi-file sharing, user suggestions, and removing shared access */}
         <dialog
           ref={shareDialogRef}
-          className="share-dialog m-auto max-h-[calc(100vh-32px)] w-[min(100%-32px,560px)] rounded-2xl border border-[#E2DFD7] bg-[#FAF9F6] p-6 text-[#1C1917] shadow-lg open:flex open:flex-col open:gap-4"
+          className="share-dialog m-auto max-h-[calc(100vh-32px)] w-[min(100%-32px,560px)] rounded-2xl border-[1.5px] border-[#C9C3B8] bg-[#FAF9F6] p-6 text-[#1C1917] shadow-lg open:flex open:flex-col open:gap-4"
           aria-labelledby={shareTitleId}
           onClose={resetShareDialogState}
           {...({ closedby: 'any' } as Record<string, string>)}
@@ -876,7 +1006,7 @@ function App() {
               onClick={closeShareDialog}
               disabled={sharing}
               aria-label="Close share dialog"
-              className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border border-[#D6D1C7] bg-white text-[#1C1917] hover:bg-[#F1EFEA]"
+              className="inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-xl border border-[#C9C3B8] bg-white text-[#1C1917] transition-transform duration-100 hover:bg-[#F1EFEA] active:scale-[0.98]"
             >
               <X size={18} aria-hidden="true" />
             </button>
@@ -894,13 +1024,13 @@ function App() {
               onChange={(e) => setShareUsername(e.target.value)}
               placeholder="Type a username..."
               disabled={sharing}
-              className="min-h-[44px] w-full rounded-lg border border-[#D6D1C7] bg-white px-3.5 py-2 text-base text-[#1C1917] focus:border-[#0F766E] disabled:opacity-60"
+              className="min-h-[44px] w-full rounded-xl border border-[#C9C3B8] bg-white px-3.5 py-2 text-base text-[#1C1917] focus:border-[#0F766E] disabled:opacity-60"
             />
           </div>
 
           {/* Clickable registered username suggestions filtered from GET /api/users */}
           <div
-            className="rounded-lg border border-[#E2DFD7] bg-[#F1EFEA] p-2.5"
+            className="rounded-xl border border-[#C9C3B8] bg-[#F1EFEA] p-2.5"
             aria-label="Matching users"
           >
             {loadingUsers ? (
@@ -921,8 +1051,8 @@ function App() {
                       disabled={sharing}
                       className={
                         selected
-                          ? 'min-h-[44px] cursor-pointer rounded-lg border border-[#0F766E] bg-[#0F766E] px-3 text-sm font-semibold text-white'
-                          : 'min-h-[44px] cursor-pointer rounded-lg border border-[#D6D1C7] bg-white px-3 text-sm font-medium text-[#1C1917] hover:border-[#0F766E]'
+                          ? 'min-h-[44px] cursor-pointer rounded-xl border border-[#0F766E] bg-[#0F766E] px-3 text-sm font-semibold text-white'
+                          : 'min-h-[44px] cursor-pointer rounded-xl border border-[#C9C3B8] bg-white px-3 text-sm font-medium text-[#1C1917] hover:border-[#0F766E]'
                       }
                     >
                       {user}
@@ -942,7 +1072,7 @@ function App() {
                 type="button"
                 onClick={() => toggleAllShareDocs(ownedSources)}
                 disabled={sharing}
-                className="min-h-[44px] cursor-pointer rounded-lg border border-[#D6D1C7] bg-white px-3 text-sm font-semibold text-[#1C1917] hover:bg-[#F1EFEA]"
+                className="min-h-[44px] cursor-pointer rounded-xl border border-[#C9C3B8] bg-white px-3 text-sm font-semibold text-[#1C1917] hover:bg-[#F1EFEA]"
               >
                 {selectedShareDocs.length === ownedDocs.length ? 'Clear all' : 'Select all'}
               </button>
@@ -959,7 +1089,7 @@ function App() {
                 return (
                   <li
                     key={doc.source}
-                    className="flex flex-col gap-2 rounded-lg border border-[#E2DFD7] bg-white px-3 py-2"
+                    className="flex flex-col gap-2 rounded-xl border border-[#D6D1C7] bg-white px-3 py-2"
                   >
                     <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5">
                       <input
@@ -985,7 +1115,7 @@ function App() {
                               onClick={() => void revokeAccess(doc.source, user)}
                               disabled={sharing || Boolean(revokingKey)}
                               aria-label={`Remove ${user} from ${doc.source}`}
-                              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 text-xs font-semibold text-[#B91C1C] hover:bg-[#FEE2E2] disabled:cursor-not-allowed disabled:opacity-60"
+                              className="inline-flex min-h-[44px] cursor-pointer items-center gap-1 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 text-xs font-semibold text-[#B91C1C] hover:bg-[#FEE2E2] disabled:cursor-not-allowed disabled:opacity-60"
                             >
                               <span>{isRevoking ? `Removing ${user}...` : `${user} ×`}</span>
                             </button>
@@ -1007,7 +1137,7 @@ function App() {
 
           {shareNotice && (
             <div
-              className="flex items-center gap-2 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-3.5 py-2.5 text-sm font-medium text-[#166534]"
+              className="flex items-center gap-2 rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] px-3.5 py-2.5 text-sm font-medium text-[#166534]"
               role="status"
             >
               <CheckCircle2 size={18} className="shrink-0" aria-hidden="true" />
@@ -1020,7 +1150,7 @@ function App() {
               type="button"
               onClick={closeShareDialog}
               disabled={sharing}
-              className="min-h-[44px] cursor-pointer rounded-lg border border-[#D6D1C7] bg-white px-4 text-sm font-semibold text-[#1C1917] hover:bg-[#F1EFEA]"
+              className="min-h-[44px] cursor-pointer rounded-xl border border-[#C9C3B8] bg-white px-4 text-sm font-semibold text-[#1C1917] hover:bg-[#F1EFEA]"
             >
               Cancel
             </button>
@@ -1028,7 +1158,7 @@ function App() {
               type="button"
               onClick={() => void shareSelectedDocuments()}
               disabled={sharing || selectedShareDocs.length === 0}
-              className="min-h-[44px] cursor-pointer rounded-lg bg-[#0F766E] px-4 text-sm font-semibold text-white hover:bg-[#115E59] disabled:cursor-not-allowed disabled:opacity-60"
+              className="min-h-[44px] cursor-pointer rounded-xl bg-[#0F766E] px-4 text-sm font-semibold text-white transition-transform duration-100 hover:bg-[#115E59] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
             >
               {sharing
                 ? 'Sharing...'
@@ -1041,127 +1171,6 @@ function App() {
           {/* Render inside top-layer dialog so Share errors still pop up at bottom center */}
           <BottomAlert message={shareError} onDismiss={() => setShareError('')} />
         </dialog>
-
-        {docMessage && (
-          <div
-            className="flex items-center gap-2 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3 text-sm font-medium text-[#166534]"
-            role="status"
-          >
-            <CheckCircle2 size={18} className="shrink-0" aria-hidden="true" />
-            <span className="wrap-anywhere">{docMessage}</span>
-          </div>
-        )}
-
-        {/* Cycling Ask input, sliding mode toggle, and multi-image search bar */}
-        <AskPromptInput
-          question={question}
-          mode={mode}
-          supportsImages={supportsImages}
-          queryImages={queryImages}
-          maxImages={MAX_SEARCH_IMAGES}
-          loading={loading}
-          queryImageInputRef={queryImageInputRef}
-          onQuestionChange={setQuestion}
-          onModeChange={setMode}
-          onQueryImagesPicked={handlePickQueryImages}
-          onRemoveQueryImage={(idx) => setQueryImages((prev) => prev.filter((_, i) => i !== idx))}
-          onAsk={() => void ask()}
-        />
-
-        {/* Answer display inside SpotlightCard with high-contrast Warm Paper inner card */}
-        {answer && (
-          <motion.div
-            initial={reduceMotion ? false : { opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.22 }}
-          >
-            <SpotlightCard ariaLabel="Answer">
-              <div className="flex flex-col gap-3 rounded-lg border border-[#E2DFD7] border-l-4 border-l-[#0F766E] bg-white p-4">
-                <h2 className="m-0 text-xs font-bold tracking-wider uppercase text-[#0F766E]">
-                  Answer
-                </h2>
-                <p className="m-0 whitespace-pre-wrap text-base leading-relaxed font-medium text-[#1C1917] wrap-anywhere">
-                  {answer}
-                </p>
-
-                {answerImages.length > 0 && !answer.toLowerCase().startsWith("i don't know") && (
-                  <div className="mt-1 flex flex-wrap gap-3">
-                    {answerImages.map((img, i) => (
-                      <figure
-                        className="m-0 flex max-w-[260px] flex-col gap-1.5 rounded-lg border border-[#E2DFD7] bg-[#FAF9F6] p-2"
-                        key={i}
-                      >
-                        <img
-                          className="max-h-[200px] w-full rounded object-contain"
-                          src={`data:${img.mimeType};base64,${img.imageData}`}
-                          alt={img.source || 'Matched image'}
-                        />
-                        {img.source && (
-                          <figcaption className="flex items-center gap-1 text-xs font-semibold text-[#0F766E] wrap-anywhere">
-                            <ImageIcon size={13} className="shrink-0" aria-hidden="true" />
-                            <span>{img.source}</span>
-                          </figcaption>
-                        )}
-                      </figure>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </SpotlightCard>
-          </motion.div>
-        )}
-
-        {/* Retrieved chunks inside SpotlightCard */}
-        {sources.length > 0 && (
-          <motion.div
-            initial={reduceMotion ? false : { opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.24, delay: reduceMotion ? 0 : 0.04 }}
-          >
-            <SpotlightCard ariaLabel="Sources">
-              <div className="flex flex-col gap-2.5">
-                <h3 className="m-0 text-xs font-bold tracking-wider uppercase text-[#57534E]">
-                  Sources (Retrieved Chunks)
-                </h3>
-                {sources.map((entry, i) => {
-                  if (typeof entry === 'string') {
-                    return (
-                      <div
-                        className="rounded-lg border border-[#E2DFD7] border-l-3 border-l-[#57534E] bg-white px-3.5 py-2.5 text-sm leading-relaxed text-[#1C1917] wrap-anywhere"
-                        key={i}
-                      >
-                        {entry}
-                      </div>
-                    )
-                  }
-                  const showImage = entry.type === 'image' && entry.imageData && entry.mimeType
-                  return (
-                    <div
-                      className="flex flex-wrap items-start gap-3 rounded-lg border border-[#E2DFD7] border-l-3 border-l-[#0F766E] bg-white px-3.5 py-3 text-sm leading-relaxed text-[#1C1917] wrap-anywhere"
-                      key={i}
-                    >
-                      {showImage && (
-                        <img
-                          className="max-h-[160px] w-[180px] max-w-full shrink-0 rounded-md border border-[#E2DFD7] bg-[#FAF9F6] object-contain"
-                          src={`data:${entry.mimeType};base64,${entry.imageData}`}
-                          alt={entry.source || 'Matched image'}
-                        />
-                      )}
-                      <div className="min-w-[200px] flex-1">
-                        {entry.source && (
-                          <div className="mb-1 text-xs font-bold text-[#0F766E]">
-                            {entry.source}
-                          </div>
-                        )}
-                        <div>{entry.text}</div>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            </SpotlightCard>
-          </motion.div>
-        )}
       </main>
 
       {/* Bottom-center popup for all upload, search, and document errors/warnings */}

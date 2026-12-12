@@ -157,7 +157,7 @@ export function Login({ onLogin, sessionMessage = '' }: LoginProps) {
           initial={reduceMotion ? false : { opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.24 }}
-          className="w-full max-w-[420px] rounded-2xl border border-[#E2DFD7] bg-[#F1EFEA] p-6 shadow-xs"
+          className="w-full max-w-[420px] rounded-2xl border-[1.5px] border-[#C9C3B8] bg-[#F1EFEA] p-6 shadow-sm"
         >
           <div className="mb-6">
             <BrandLogo
@@ -168,7 +168,7 @@ export function Login({ onLogin, sessionMessage = '' }: LoginProps) {
 
           <form
             onSubmit={handleSubmit}
-            className="flex flex-col gap-4 rounded-xl border border-[#E2DFD7] bg-white p-5"
+            className="flex flex-col gap-4 rounded-xl border border-[#D6D1C7] bg-white p-5"
           >
             <div ref={usernameFieldRef} className="flex flex-col gap-1.5">
               <label htmlFor="username" className="text-sm font-semibold text-[#1C1917]">
@@ -274,7 +274,7 @@ export function Login({ onLogin, sessionMessage = '' }: LoginProps) {
             <button
               type="submit"
               disabled={loading}
-              className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#0F766E] px-4 text-base font-semibold text-white transition-colors hover:bg-[#115E59] disabled:cursor-not-allowed disabled:opacity-65"
+              className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#0F766E] px-4 text-base font-semibold text-white shadow-xs transition-all duration-100 hover:bg-[#115E59] active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-65"
             >
               {loading && <Loader2 size={18} className="animate-spin" aria-hidden="true" />}
               <span>
@@ -292,7 +292,7 @@ export function Login({ onLogin, sessionMessage = '' }: LoginProps) {
               type="button"
               onClick={toggleMode}
               disabled={loading}
-              className="min-h-[44px] w-full cursor-pointer rounded-lg border border-transparent bg-transparent px-3 text-sm font-semibold text-[#0F766E] transition-colors hover:bg-[#F1EFEA] hover:underline disabled:opacity-60"
+              className="min-h-[44px] w-full cursor-pointer rounded-xl border border-transparent bg-transparent px-3 text-sm font-semibold text-[#0F766E] transition-all duration-100 hover:bg-[#F1EFEA] hover:underline active:scale-[0.98] disabled:opacity-60"
             >
               {isSignUp ? 'Already have an account? Log in' : 'Have an invite code? Sign up'}
             </button>
