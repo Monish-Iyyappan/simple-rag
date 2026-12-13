@@ -327,13 +327,17 @@ def answer(db, question: str, key: str, mode: str = "vector", user_id: str | Non
             if search_mode == "hybrid"
             else vector_search(chunks, question, key, 3, user_id)
         )
-        sources = tuple(h["text"] for h in hits)
+        # Keep (source, text) pairs in cache so Gemini sees [File:...] labels like Java does
+        sources = tuple((h.get("source") or "unknown", h["text"]) for h in hits)
         if sources:
             retrieval_cache.put(cache_key, sources)
         print(f"Cache MISS ({search_mode}) for user {user_id}, calling Gemini now")
     else:
         print(f"Cache HIT ({search_mode}) for user {user_id}, skipped embed + DB")
-    context = "".join(f"- {sanitize_context(t)}\n" for t in sources)
+    context = "".join(
+        f"- [File:{sanitize_context(src)}] {sanitize_context(text)}\n"
+        for src, text in sources
+    )
     user_prompt = build_user_content(context, question)
 
     payload = {
@@ -359,4 +363,4 @@ def answer(db, question: str, key: str, mode: str = "vector", user_id: str | Non
         raise RuntimeError(f"Gemini error {r.status_code}")
 
     raw_text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-    return sanitize_answer(raw_text), list(sources)
+    return sanitize_answer(raw_text), [text for _, text in sources]

@@ -4,3 +4,4 @@ target/
 .env
 .venv/
 __pycache/__
+evals/last_report.json
