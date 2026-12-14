@@ -1,0 +1,6 @@
+# Ignore local virtual environment, bytecode cache, and secrets
+.venv/
+__pycache__/
+*.pyc
+.env
+*.env

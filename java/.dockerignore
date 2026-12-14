@@ -1,0 +1,4 @@
+# Ignore local build artifacts and secrets when building the image
+target/
+.env
+*.env

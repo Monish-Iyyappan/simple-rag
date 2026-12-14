@@ -1,0 +1,41 @@
+{
+  "database": "rag_db",
+  "collection": "chunks",
+  "indexes": [
+    {
+      "name": "autoembed_index",
+      "type": "vectorSearch",
+      "definition": {
+        "fields": [
+          {
+            "type": "vector",
+            "path": "embedding",
+            "numDimensions": 768,
+            "similarity": "cosine"
+          },
+          {
+            "type": "filter",
+            "path": "userId"
+          }
+        ]
+      }
+    },
+    {
+      "name": "text_index",
+      "type": "search",
+      "definition": {
+        "mappings": {
+          "dynamic": false,
+          "fields": {
+            "text": {
+              "type": "string"
+            },
+            "userId": {
+              "type": "token"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

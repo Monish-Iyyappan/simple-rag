@@ -1,0 +1,27 @@
+# Auto-HTTPS reverse proxy using DOMAIN from .env (defaults to localhost)
+{$DOMAIN:localhost} {
+	# Cap upload size at 10MB at the edge (backends enforce 5MB PDF / 2MB image)
+	request_body {
+		max_size 10MB
+	}
+
+	# Match /api/java/* first, strip prefix, and forward to active backend
+	handle_path /api/java/* {
+		reverse_proxy backend:8080 {
+			# Strip Origin so same-origin HTTPS works without editing backend CORS
+			header_up -Origin
+		}
+	}
+
+	# Match /api/* used by the React frontend, strip /api, and forward to backend
+	handle_path /api/* {
+		reverse_proxy backend:8080 {
+			header_up -Origin
+		}
+	}
+
+	# Forward all non-API requests to the built React frontend container
+	handle {
+		reverse_proxy frontend:80
+	}
+}

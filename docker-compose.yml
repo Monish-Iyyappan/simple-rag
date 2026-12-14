@@ -1,0 +1,54 @@
+services:
+  # Java backend (full text + PDF images + multi-image search)
+  java:
+    build: ./java
+    profiles: ["java"]
+    env_file: .env
+    restart: unless-stopped
+    networks:
+      rag-net:
+        aliases:
+          - backend
+
+  # Python backend (lightweight text-only retrieval)
+  python:
+    build: ./python
+    profiles: ["python"]
+    env_file: .env
+    restart: unless-stopped
+    networks:
+      rag-net:
+        aliases:
+          - backend
+
+  # Built React app served internally on port 80
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    networks:
+      - rag-net
+
+  # Public HTTPS reverse proxy (the only container with exposed ports)
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - DOMAIN=${DOMAIN:-localhost}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - frontend
+    networks:
+      - rag-net
+
+networks:
+  rag-net:
+
+volumes:
+  caddy_data:
+  caddy_config:
