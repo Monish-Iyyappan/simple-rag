@@ -9,6 +9,18 @@ Both backends share one MongoDB Atlas database (`rag_db`) and one HTTPS **Caddy*
 
 ---
 
+## Screenshots
+
+> Shown below running with the **Java backend** (image upload + **Add images** search enabled). When running with the **Python backend**, the layout stays nearly identical — only the image upload/search controls hide automatically.
+
+### Workspace (`Meaning Only` / `Smart Search` + Image Search)
+![Folio Lens Workspace](docs/images/workspace.png)
+
+### Login & First-Admin Setup
+![Folio Lens Login](docs/images/login.png)
+
+---
+
 ## 1. Prerequisites
 
 - **Docker** and **Docker Compose** (v2)
